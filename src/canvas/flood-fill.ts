@@ -97,16 +97,15 @@ function nearestUnblocked(barrier: Uint8Array, blocked: Uint8Array, w: number, h
 export function computeFillRegion(
     pixels: Uint8Array, w: number, h: number,
     seedX: number, seedY: number,
-    { gap, tolerance }: FloodFillOptions,
+    options: FloodFillOptions,
     walls?: Uint8Array, // w * h, 1 = always a barrier (e.g. ink), regardless of color
 ): FillRegion | undefined {
-    seedX = Math.round(seedX);
-    seedY = Math.round(seedY);
-    if (seedX <= 0 || seedY <= 0 || seedX >= w - 1 || seedY >= h - 1) return undefined;
+    const result = fillMask(pixels, w, h, seedX, seedY, options, walls);
+    return result.mask && crop(result.mask, w, h);
+}
 
-    const s = (seedY * w + seedX) * 4;
-    const sr = pixels[s], sg = pixels[s + 1], sb = pixels[s + 2];
-
+// Where the fill stops: walls, and colors too far from `ref` (the color the fill spreads over)
+function makeBarrier(pixels: Uint8Array, w: number, h: number, [sr, sg, sb]: number[], tolerance: number, walls?: Uint8Array) {
     const barrier = new Uint8Array(w * h);
     for (let i = 0, p = 0; i < barrier.length; i++, p += 4) {
         if ((walls && walls[i]) ||
@@ -116,26 +115,155 @@ export function computeFillRegion(
             barrier[i] = 1;
         }
     }
+    return barrier;
+}
+
+interface Barriers {
+    barrier: Uint8Array;
+    blocked?: Uint8Array; // barrier thickened by `gap`, made when first needed
+}
+
+/**
+ * The fill area as a full-raster mask. `leak`: no area, because the shape is open (reaches the
+ * raster edge); `thin`: no area, the seed is on a line - the line's pixels.
+ */
+function fillMask(pixels: Uint8Array, w: number, h: number, seedX: number, seedY: number,
+    { gap, tolerance }: FloodFillOptions, walls?: Uint8Array, prepared?: Barriers,
+): { mask?: Uint8Array, leak?: boolean, thin?: Uint8Array } {
+    seedX = Math.round(seedX);
+    seedY = Math.round(seedY);
+    if (seedX <= 0 || seedY <= 0 || seedX >= w - 1 || seedY >= h - 1) return { leak: true };
 
     let seed = seedY * w + seedX;
-    if (barrier[seed]) return undefined;
+    const b = prepared ?? { barrier: makeBarrier(pixels, w, h, [...pixels.subarray(seed * 4, seed * 4 + 3)], tolerance, walls) };
+    const barrier = b.barrier;
+    if (barrier[seed]) return {};
 
     // A truly closed area is filled exactly, into every corner
     const exact = flood(barrier, w, h, seedX, seedY);
-    if (exact) return isThin(exact, w, h) ? undefined : crop(exact, w, h); // thin: tapped on a line itself
+    if (exact) return isThin(exact, w, h) ? { thin: exact } : { mask: exact }; // thin: tapped on a line itself
 
     // Almost closed: close openings by thickening the outlines, flood, then grow back to the outline
-    const blocked = dilate(barrier, w, h, gap);
+    const blocked = b.blocked ??= dilate(barrier, w, h, gap);
     if (blocked[seed]) {
         // Tapped close to an outline: start from the nearest point clear of the thickened outlines
         const nearest = nearestUnblocked(barrier, blocked, w, h, seed, 3 * gap);
-        if (nearest === undefined) return undefined;
+        if (nearest === undefined) return {};
         seed = nearest;
     }
 
     const core = flood(blocked, w, h, seed % w, Math.floor(seed / w));
-    if (!core) return undefined;
-    return crop(growBack(barrier, blocked, core, w, h, 4 * gap + 2), w, h);
+    if (!core) return { leak: true };
+    return { mask: growBack(barrier, blocked, core, w, h, 4 * gap + 2) };
+}
+
+/** One paper of the page (the base page, or a piece), rendered at the size of the whole page */
+export interface FillSheet {
+    pixels: Uint8Array; // rgba: the paper (photo or piece image), without ink
+    walls: Uint8Array; // 1 = the fill stops: ink, or not this paper (outside the piece / under a piece)
+    ink: Uint8Array; // 1 = ink of this paper
+}
+
+const CROSS_STEPS = 3; // pixels walked across a paper's edge to find the paper on the other side
+const EDGE_STEPS = 4; // pixels walked into the other paper, past its own soft edge
+const MAX_SHEET_FLOODS = 24;
+
+/**
+ * A fill as seen on screen, across papers: fills paper `start` at the seed as usual, and wherever
+ * the area meets the edge of its paper, fills on as if the paper on the other side (`owner`: the
+ * top paper at each pixel) were tapped just beyond the edge - again and again, until no new area
+ * is reached. Every paper is filled over the color tapped first.
+ * Returns one region per paper, or undefined when nothing is filled or the shape (as seen) is open.
+ */
+export async function computeFillAcrossSheets(
+    getSheet: (sheet: number) => Promise<FillSheet | undefined>,
+    owner: Uint8Array, w: number, h: number,
+    start: number, seedX: number, seedY: number,
+    options: FloodFillOptions,
+): Promise<Map<number, FillRegion> | undefined> {
+    const perSheet = new Map<number, { sheet: FillSheet, barriers: Barriers, filled: Uint8Array, seen: Uint8Array }>();
+    const seeds: [sheet: number, pixel: number, step: number][] = [[start, Math.round(seedY) * w + Math.round(seedX), 0]];
+    let refColor: number[] | undefined;
+    let floods = 0;
+
+    const stateOf = async (s: number, seed: number) => {
+        let st = perSheet.get(s);
+        if (st) return st;
+        const sheet = await getSheet(s);
+        if (!sheet) return undefined;
+        refColor ??= [...sheet.pixels.subarray(seed * 4, seed * 4 + 3)];
+        st = {
+            sheet,
+            barriers: { barrier: makeBarrier(sheet.pixels, w, h, refColor, options.tolerance, sheet.walls) },
+            filled: new Uint8Array(w * h),
+            seen: new Uint8Array(w * h), // filled, queued as a seed, or found to be no area
+        };
+        perSheet.set(s, st);
+        return st;
+    };
+
+    for (let next = 0; next < seeds.length && floods < MAX_SHEET_FLOODS; next++) {
+        let [s, seed, step] = seeds[next];
+        const st = await stateOf(s, seed);
+        if (!st) {
+            if (floods === 0) return undefined;
+            continue;
+        }
+        if (floods > 0) {
+            if (st.filled[seed]) continue; // already reached from an earlier seed
+            // just across the edge: step past the paper's own soft edge, but not across its ink
+            for (let k = 0; k < EDGE_STEPS && st.sheet.walls[seed] && !st.sheet.ink[seed]; k++) {
+                const n = seed + step;
+                if (n < 0 || n >= owner.length || owner[n] !== s || Math.abs((n % w) - (seed % w)) > 1) break;
+                seed = n;
+            }
+            if (st.sheet.walls[seed] || st.filled[seed]) continue;
+        }
+        floods++;
+        const result = fillMask(st.sheet.pixels, w, h, seed % w, Math.floor(seed / w), options, st.sheet.walls, st.barriers);
+        if (result.leak) return undefined;
+        const mask = result.mask;
+        if (!mask) {
+            if (floods === 1) return undefined; // the tapped point itself is not an area
+            if (result.thin) for (let i = 0; i < result.thin.length; i++) st.seen[i] |= result.thin[i];
+            continue;
+        }
+        for (let i = 0; i < mask.length; i++) {
+            if (mask[i]) st.filled[i] = st.seen[i] = 1;
+        }
+
+        // the area's edge where another paper lies: continue there, unless ink of this paper is in between
+        for (let i = 0; i < mask.length; i++) {
+            if (!mask[i]) continue;
+            const x = i % w;
+            for (const dir of [-1, 1, -w, w]) {
+                for (let d = 1; d <= CROSS_STEPS; d++) {
+                    if (dir === -1 && x - d < 0 || dir === 1 && x + d >= w) break;
+                    const n = i + d * dir;
+                    if (n < 0 || n >= mask.length) break;
+                    const o = owner[n];
+                    if (o === s) {
+                        if (mask[n]) break; // still inside the area
+                        if (st.sheet.ink[n]) break; // the area ends at this paper's ink
+                        continue; // the soft edge of the paper
+                    }
+                    const other = perSheet.get(o);
+                    if (!other || !other.seen[n]) {
+                        if (other) other.seen[n] = 1;
+                        seeds.push([o, n, dir]);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    const regions = new Map<number, FillRegion>();
+    for (const [s, st] of perSheet) {
+        const region = crop(st.filled, w, h);
+        if (region) regions.set(s, region);
+    }
+    return regions.size ? regions : undefined;
 }
 
 /**

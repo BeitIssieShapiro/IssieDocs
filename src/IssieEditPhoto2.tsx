@@ -19,6 +19,7 @@ import * as Progress from 'react-native-progress';
 import Share from 'react-native-share';
 import { StackScreenProps } from '@react-navigation/stack';
 import { CurrentEdited, ElementBase, ElementTypes, MoveTypes, Offset, SketchElement, SketchElementAttributes, SketchImage, SketchLine, SketchOverlay, SketchPath, SketchPoint, SketchTable, SketchText, TableContext } from './canvas/types';
+import { toShareFileName } from './share-file-name';
 import { capturePiece, computeFill, NormRect, PageSnapshot } from './canvas/raster';
 import Canvas from './canvas/canvas';
 import { replayPageQueue } from './canvas/page-state';
@@ -712,7 +713,7 @@ export function IssieEditPhoto2({ route, navigation }: EditPhotoScreenProps) {
             const imageFiles: string[] = [];
             for (let i = 0; i < dataUrls.length; i++) {
                 const base64Data = dataUrls[i].uri.replace(/^data:image\/\w+;base64,/, '');
-                const fileName = `${name}_${i + 1}.jpg`;
+                const fileName = `${toShareFileName(name)}_${i + 1}.jpg`;
                 const filePath = `${FileSystem.main.basePath}/../${fileName}`;
 
                 await RNFS.writeFile(filePath, base64Data, 'base64');
@@ -768,7 +769,7 @@ export function IssieEditPhoto2({ route, navigation }: EditPhotoScreenProps) {
             setNavParam(navigation, 'share', false);
 
             // Always create PDF file
-            const pdfPath = await generatePDF(name, dataUrls);
+            const pdfPath = await generatePDF(toShareFileName(name), dataUrls);
             const shareUrl = "file://" + pdfPath;
 
             //trace("about to share", shareUrl);
@@ -1206,12 +1207,14 @@ export function IssieEditPhoto2({ route, navigation }: EditPhotoScreenProps) {
     function performFill(p: SketchPoint) {
         return withRasterBusy(async () => {
             const pieceId = pieceAt(p);
-            const fill = await computeFill(pageSnapshot(), p, fillColorRef.current, PixelRatio.get(), pieceId);
-            if (!fill) { // not an enclosed shape
+            // one part per paper the area spreads over (it continues across the edges of cut pieces)
+            const parts = await computeFill(pageSnapshot(), p, fillColorRef.current, PixelRatio.get(), pieceId);
+            if (!parts) { // not an enclosed shape
                 showToast(translate("FillNoClosedArea"));
                 return;
             }
-            queue.current.pushFill({ id: getId("F"), ...fill, ...(pieceId ? { pieceId } : {}) });
+            // one undo step for all parts
+            parts.forEach((part, i) => queue.current.pushFill({ id: getId("F"), ...part }, i > 0));
             queue2state();
             save();
             analyticEvent(LocalAnalyticEvent.fill_used);

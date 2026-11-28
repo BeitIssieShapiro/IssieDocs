@@ -7,7 +7,7 @@ import {
     Skia, SkCanvas, SkImage, SkPath, SkRect,
 } from "@shopify/react-native-skia";
 import { SketchImage, SketchLine, SketchOverlay, SketchPath, SketchPoint } from "./types";
-import { computeFillRegion, gapConnectors } from "./flood-fill";
+import { computeFillAcrossSheets, FillRegion, FillSheet, gapConnectors } from "./flood-fill";
 import { buildDrawLayers, byZ, DrawItem, isEraserPath, ownedBy, pieceHoles, pieceOutline } from "./pieces";
 
 const FILL_GAP_POINTS = 8; // shapes with openings up to ~2x this are considered closed
@@ -284,9 +284,10 @@ async function renderPage(page: PageSnapshot, rect: SkRect, scale: number, opts:
 /**
  * The walls a fill stops at, black on white: the pen strokes of the paper being filled
  * (the base page, or one piece). Filling the base page, pieces are walls; filling a piece,
- * everything outside its outline is.
+ * everything outside its outline is. `edges: false`: the ink alone.
  */
-async function renderFillBoundary(page: PageSnapshot, pieceId: string | undefined, scale: number): Promise<SkImage | undefined> {
+async function renderFillBoundary(page: PageSnapshot, pieceId: string | undefined, scale: number, edges = true)
+    : Promise<SkImage | undefined> {
     const r = page.ratio;
     const made = makeSurface(Skia.XYWHRect(0, 0, page.canvasWidth, page.canvasHeight), scale);
     if (!made) return undefined;
@@ -296,7 +297,7 @@ async function renderFillBoundary(page: PageSnapshot, pieceId: string | undefine
     black.setColor(Skia.Color("black"));
     const target = pieceId ? page.images.find(p => p.id === pieceId) : undefined;
 
-    if (target) {
+    if (target && edges) {
         const outside = Skia.Path.Make();
         outside.addRect(Skia.XYWHRect(0, 0, page.canvasWidth, page.canvasHeight));
         outside.op(pieceClipPath(target, r), PathOp.Difference); // the page minus the piece's paper
@@ -333,7 +334,7 @@ async function renderFillBoundary(page: PageSnapshot, pieceId: string | undefine
         canvas.drawLine(a[0], a[1], b[0], b[1], connector);
     }
 
-    if (!target) {
+    if (!target && edges) {
         // pieces lie on the base paper: its paint does not flow under them
         page.images.forEach(p => canvas.drawPath(pieceClipPath(p, r), black));
     }
@@ -374,29 +375,92 @@ async function renderFillPaper(page: PageSnapshot, pieceId: string | undefined, 
 }
 
 /**
- * Computes a paint-bucket fill at `point` (normalized coords), bounded by pen strokes and by
- * outlines in the paper (the page's photo, or the piece's image).
- * Returns the fill element (normalized coords) or undefined if the area is not enclosed.
+ * Which paper is on top at each pixel: 0 = the base page, k = pieces[k - 1] (pieces in z order)
+ */
+function renderSheetOwners(page: PageSnapshot, pieces: SketchImage[], scale: number): Uint8Array | undefined {
+    const r = page.ratio;
+    const made = makeSurface(Skia.XYWHRect(0, 0, page.canvasWidth, page.canvasHeight), scale);
+    if (!made) return undefined;
+    const { surface, canvas } = made;
+    canvas.drawColor(Skia.Color("black"));
+    const paint = Skia.Paint();
+    paint.setAntiAlias(false); // exact indices, no blended edges
+    pieces.forEach((piece, i) => {
+        paint.setColor(Skia.Color(`rgb(${i + 1}, 0, 0)`));
+        canvas.drawPath(pieceClipPath(piece, r), paint);
+    });
+    surface.flush();
+    const rgba = readRGBA(surface.makeImageSnapshot());
+    if (!rgba) return undefined;
+    const owner = new Uint8Array(rgba.length / 4);
+    for (let i = 0; i < owner.length; i++) owner[i] = rgba[i * 4];
+    return owner;
+}
+
+const toWalls = (rgba: Uint8Array) => {
+    const walls = new Uint8Array(rgba.length / 4);
+    for (let i = 0; i < walls.length; i++) walls[i] = rgba[i * 4] < 255 - FILL_TOLERANCE ? 1 : 0;
+    return walls;
+};
+
+export type FillPart = Omit<SketchOverlay, "id" | "kind">;
+
+/**
+ * Computes a paint-bucket fill at `point` (normalized coords) on the paper `pieceId` (or the base
+ * page), bounded by pen strokes and by outlines in the paper (the page's photo, or the piece's
+ * image). The edges of pieces are no walls: where the area meets one, the fill goes on on the
+ * paper beyond it, as seen on screen.
+ * Returns one fill element (normalized coords) per paper reached, or undefined if the area is not enclosed.
  */
 export async function computeFill(page: PageSnapshot, point: [number, number], color: string, pixelRatio: number,
-    pieceId?: string): Promise<Omit<SketchOverlay, "id" | "kind"> | undefined> {
+    pieceId?: string): Promise<FillPart[] | undefined> {
     const area = page.canvasWidth * page.canvasHeight;
     const scale = Math.min(pixelRatio, 2, Math.sqrt(FILL_MAX_PIXELS / area));
-    const wallsImage = await renderFillBoundary(page, pieceId, scale);
-    const paperImage = await renderFillPaper(page, pieceId, scale);
-    const wallPixels = wallsImage && readRGBA(wallsImage);
-    const pixels = paperImage && readRGBA(paperImage);
-    if (!wallPixels || !pixels) return undefined;
+    const pieces = [...page.images].sort(byZ).slice(0, 254);
+    const owner = renderSheetOwners(page, pieces, scale);
+    if (!owner) return undefined;
+    const w = Math.max(1, Math.round(page.canvasWidth * scale));
+    const h = Math.max(1, Math.round(page.canvasHeight * scale));
+    if (owner.length !== w * h) return undefined;
 
-    const w = paperImage.width(), h = paperImage.height();
-    const walls = new Uint8Array(w * h);
-    for (let i = 0; i < walls.length; i++) walls[i] = wallPixels[i * 4] < 255 - FILL_TOLERANCE ? 1 : 0;
-    const region = computeFillRegion(pixels, w, h, point[0] * page.ratio * scale, point[1] * page.ratio * scale, {
-        gap: Math.max(1, Math.round(FILL_GAP_POINTS * scale)),
-        tolerance: FILL_TOLERANCE,
-    }, walls);
-    if (!region) return undefined;
+    const sheetPieceId = (sheet: number) => sheet === 0 ? undefined : pieces[sheet - 1]?.id;
+    const getSheet = async (sheet: number): Promise<FillSheet | undefined> => {
+        const id = sheetPieceId(sheet);
+        if (sheet > 0 && !id) return undefined;
+        const wallsImage = await renderFillBoundary(page, id, scale);
+        const inkImage = await renderFillBoundary(page, id, scale, false);
+        const paperImage = await renderFillPaper(page, id, scale);
+        const wallPixels = wallsImage && readRGBA(wallsImage);
+        const inkPixels = inkImage && readRGBA(inkImage);
+        const pixels = paperImage && readRGBA(paperImage);
+        if (!wallPixels || !inkPixels || !pixels || pixels.length !== w * h * 4) return undefined;
+        return { pixels, walls: toWalls(wallPixels), ink: toWalls(inkPixels) };
+    };
+    const startIndex = pieceId ? pieces.findIndex(p => p.id === pieceId) + 1 : 0;
+    if (pieceId && startIndex === 0) return undefined;
 
+    const regions = await computeFillAcrossSheets(getSheet, owner, w, h, startIndex,
+        point[0] * page.ratio * scale, point[1] * page.ratio * scale, {
+            gap: Math.max(1, Math.round(FILL_GAP_POINTS * scale)),
+            tolerance: FILL_TOLERANCE,
+        });
+    if (!regions) return undefined;
+
+    const parts: FillPart[] = [];
+    for (const [sheet, region] of regions) {
+        const part = await fillPart(page, region, color, scale);
+        if (!part) continue;
+        const id = sheetPieceId(sheet);
+        parts.push(id ? { ...part, pieceId: id } : part);
+    }
+    // the tapped paper first: the others are undone with it
+    parts.sort((a, b) => (a.pieceId === pieceId ? 0 : 1) - (b.pieceId === pieceId ? 0 : 1));
+    return parts.length ? parts : undefined;
+}
+
+// The fill element of one paper's region, or undefined if it would not visibly change the page
+async function fillPart(page: PageSnapshot, region: FillRegion, color: string, scale: number)
+    : Promise<Omit<SketchOverlay, "id" | "kind"> | undefined> {
     const c = Skia.Color(color); // Float32Array rgba 0..1
     const [cr, cg, cb] = [c[0], c[1], c[2]].map(v => Math.round(v * 255));
 

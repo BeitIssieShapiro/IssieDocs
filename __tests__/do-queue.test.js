@@ -129,3 +129,18 @@ test('undoing an audio move and editing again keeps the recording file', async (
     await flush();
     expect(removed).toEqual([]);
 });
+
+test('a fill spread over several papers is undone and redone as one step', () => {
+    const q = new DoQueue(jest.fn());
+    q.pushText({ id: 't1' });
+    q.pushFill({ id: 'f1' });
+    q.pushFill({ id: 'f2', pieceId: 'p1' }, true);
+    q.pushFill({ id: 'f3', pieceId: 'p2' }, true);
+    q.undo();
+    expect(ids(q)).toEqual(['t1']);
+    q.redo();
+    expect(ids(q)).toEqual(['t1', 'f1', 'f2', 'f3']);
+    q.pushFill({ id: 'f4' });
+    q.undo();
+    expect(ids(q)).toEqual(['t1', 'f1', 'f2', 'f3']);
+});

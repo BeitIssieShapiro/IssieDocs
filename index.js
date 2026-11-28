@@ -11,7 +11,7 @@ import { semanticColors } from './src/elements';
 import { GlobalContext } from './src/global-context.js';
 import { MessageBoxProvider } from './src/message';
 
-import TextEncoder from 'react-native-fast-encoder';
+import FastEncoder from 'react-native-fast-encoder';
 import { Platform, Settings as RNSettings } from 'react-native';
 import { firebaseLocalInit } from './src/common/firebase';
 import { languageMap } from './src/lang.js';
@@ -19,10 +19,13 @@ import { Settings } from "./src/new-settings"
 import { TEXT_BUTTON } from './src/settings.js';
 import { InitCrashCatch } from './src/common/crash-catch';
 
+// Hermes ships TextEncoder/TextDecoder. Only fall back to react-native-fast-encoder when they are
+// missing: on RN 0.88 its iOS JSI install fails (it checks NEW_ARCH_ENABLED, the podspec defines
+// RCT_NEW_ARCH_ENABLED), so every decode() threw — which broke pdfkit's JPEG (EXIF) parsing and PDF export.
 // @ts-ignore
-window.TextEncoder = TextEncoder;
+if (typeof global.TextEncoder !== 'function') window.TextEncoder = FastEncoder;
 // @ts-ignore
-window.TextDecoder = TextEncoder;
+if (typeof global.TextDecoder !== 'function') window.TextDecoder = FastEncoder;
 
 
 //import * as Sentry from "@sentry/react-native";

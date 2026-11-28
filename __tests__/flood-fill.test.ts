@@ -1,4 +1,4 @@
-import { computeFillRegion } from '../src/canvas/flood-fill';
+import { computeFillAcrossSheets, computeFillRegion } from '../src/canvas/flood-fill';
 
 const W = 100, H = 100;
 
@@ -136,5 +136,73 @@ describe('gapConnectors', () => {
 
     it('does not join a straight line to itself', () => {
         expect(gapConnectors([[[0, 0], [50, 0], [100, 0]]], 30)).toEqual([]);
+    });
+});
+
+describe('computeFillAcrossSheets', () => {
+    // The base page (sheet 0) with a piece (sheet 1) lying on it over x 50..90, y 10..90
+    const inPiece = (x: number, y: number) => x >= 50 && x <= 90 && y >= 10 && y <= 90;
+    const owner = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) owner[y * W + x] = inPiece(x, y) ? 1 : 0;
+
+    // ink: 1 at the outline of the square (20,20)-(80,80), 2px thick, where `keep` says
+    function squareInk(keep: (x: number, y: number) => boolean) {
+        const px = square();
+        const ink = new Uint8Array(W * H);
+        for (let i = 0; i < ink.length; i++) ink[i] = px[i * 4] === 0 && keep(i % W, Math.floor(i / W)) ? 1 : 0;
+        return ink;
+    }
+
+    // A sheet with white paper: walls = ink + everything not this sheet (+ a soft, antialiased edge)
+    function sheet(id: number, ink: Uint8Array, softEdge = false) {
+        const walls = new Uint8Array(W * H);
+        for (let i = 0; i < walls.length; i++) {
+            const x = i % W;
+            walls[i] = ink[i] || owner[i] !== id || (softEdge && id === 1 && x === 50) ? 1 : 0;
+        }
+        return { pixels: whiteRaster(), walls, ink };
+    }
+
+    const run = (sheets: ReturnType<typeof sheet>[], start: number, x: number, y: number) =>
+        computeFillAcrossSheets(async s => sheets[s], owner, W, H, start, x, y, opts);
+
+    it('continues a fill across a piece edge, where the shape is closed on screen', async () => {
+        const base = sheet(0, squareInk((x, y) => !inPiece(x, y)));
+        const piece = sheet(1, squareInk(inPiece), true);
+        const regions = await run([base, piece], 0, 30, 50);
+        expect(regions).toBeDefined();
+        const b = regions!.get(0)!, p = regions!.get(1)!;
+        expect([b.x, b.y, b.x + b.width - 1, b.y + b.height - 1]).toEqual([22, 22, 49, 78]);
+        // past the piece's soft edge (x = 50), up to the square's right side (x = 79)
+        expect([p.x, p.y, p.x + p.width - 1, p.y + p.height - 1]).toEqual([51, 22, 78, 78]);
+    });
+
+    it('starting on the piece reaches the base page too', async () => {
+        const base = sheet(0, squareInk((x, y) => !inPiece(x, y)));
+        const piece = sheet(1, squareInk(inPiece));
+        const regions = await run([base, piece], 1, 70, 50);
+        expect([...regions!.keys()].sort()).toEqual([0, 1]);
+    });
+
+    it('fails when the shape is open as seen on screen (the piece hides part of the outline)', async () => {
+        const base = sheet(0, squareInk(() => true)); // the right side is under the piece
+        const piece = sheet(1, new Uint8Array(W * H));
+        expect(await run([base, piece], 0, 30, 50)).toBeUndefined();
+    });
+
+    it('stays on the piece when its own ink closes the area', async () => {
+        const ink = new Uint8Array(W * H);
+        for (let y = 30; y <= 70; y++) {
+            for (let x = 55; x <= 85; x++) {
+                if (x <= 56 || x >= 84 || y <= 31 || y >= 69) ink[y * W + x] = 1; // 2px square outline
+            }
+        }
+        const regions = await run([sheet(0, new Uint8Array(W * H)), sheet(1, ink)], 1, 70, 50);
+        expect([...regions!.keys()]).toEqual([1]);
+    });
+
+    it('fails when tapped on ink', async () => {
+        const base = sheet(0, squareInk(() => true));
+        expect(await run([base, sheet(1, new Uint8Array(W * H))], 0, 20, 50)).toBeUndefined();
     });
 });

@@ -143,8 +143,8 @@ export default class DoQueue {
     this.clearUndo();
   }
 
-  pushFill(elem) {
-    this.add({ elem: elem, type: 'fill' });
+  pushFill(elem, withPrevious) {
+    this.add({ elem: elem, type: 'fill', ...(withPrevious ? { withPrevious: true } : {}) });
     this.clearUndo();
   }
 

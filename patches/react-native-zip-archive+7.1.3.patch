@@ -1,0 +1,24 @@
+diff --git a/node_modules/react-native-zip-archive/ios/RNZipArchive.mm b/node_modules/react-native-zip-archive/ios/RNZipArchive.mm
+index 3f0a71a..e865c94 100644
+--- a/node_modules/react-native-zip-archive/ios/RNZipArchive.mm
++++ b/node_modules/react-native-zip-archive/ios/RNZipArchive.mm
+@@ -284,11 +284,14 @@ - (BOOL)isSafeExtractPath:(NSString *)entryName intoDestination:(NSString *)dest
+     if (entryName.length == 0) {
+         return NO;
+     }
+-    NSString *fullPath = [destinationPath stringByAppendingPathComponent:entryName];
+-    NSString *standardizedDest = [[destinationPath stringByStandardizingPath] stringByAppendingString:@"/"];
+-    NSString *standardizedFull = [fullPath stringByStandardizingPath];
+-    return [standardizedFull hasPrefix:standardizedDest] ||
+-           [standardizedFull isEqualToString:[destinationPath stringByStandardizingPath]];
++    // Standardize the destination first, and build the entry's path on it: standardizing drops a
++    // "/private" prefix only from paths that exist, so the (existing) destination lost it while the
++    // (not yet extracted) entry kept it, and every entry under /private/var (all of the app's
++    // folders, on a device) was rejected as a path traversal.
++    NSString *standardizedBase = [destinationPath stringByStandardizingPath];
++    NSString *standardizedFull = [[standardizedBase stringByAppendingPathComponent:entryName] stringByStandardizingPath];
++    return [standardizedFull hasPrefix:[standardizedBase stringByAppendingString:@"/"]] ||
++           [standardizedFull isEqualToString:standardizedBase];
+ }
+ 
+ - (void)extractZipArchive:(NSString *)from

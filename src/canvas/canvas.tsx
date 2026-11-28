@@ -436,6 +436,14 @@ function Canvas({
         return false;
     };
 
+    // A touch that moved less than this is a tap. A pen (Apple Pencil) reports sub-point movement, so
+    // its taps often drift a few points: tap-only tools (fill) get a slop close to iOS's own; the others
+    // keep a small one so a short pen stroke is still a stroke.
+    const isTapMovement = (gState: { dx: number, dy: number }) => {
+        const slop = currentElementTypeRef.current === ElementTypes.Fill ? 10 : 2;
+        return Math.abs(gState.dx) < slop && Math.abs(gState.dy) < slop;
+    };
+
     // PanResponder for sketching
     const sketchResponder = useRef(
         PanResponder.create({
@@ -476,7 +484,7 @@ function Canvas({
                 }
             },
             onPanResponderMove: (e, gState) => {
-                if (gState.numberActiveTouches == 1 && Math.abs(gState.dx) < 2 && Math.abs(gState.dy) < 2) return;
+                if (gState.numberActiveTouches == 1 && isTapMovement(gState)) return;
                 const newPoint = screen2Canvas(gState.moveX, gState.moveY);
 
                 if (startSketchRef.current) {
@@ -600,7 +608,7 @@ function Canvas({
                     return;
                 }
                 //console.log("x1", gState, Math.abs(gState.dx) < 2 && Math.abs(gState.dy) < 2)
-                if (Math.abs(gState.dx) < 2 && Math.abs(gState.dy) < 2) {
+                if (isTapMovement(gState)) {
                     // Possibly a tap/click
                     if (startSketchRef.current) {
                         onCanvasClick(startSketchRef.current.position, startSketchRef.current.clickElem ?? startSketchRef.current.elem);
