@@ -70,7 +70,7 @@ export function MyColorPicker(props) {
     if (props.isScreenNarrow) {
         colorButtonSize *= 2;
     }
-    let height = props.open ? colorButtonSize + 10 + (openMore ? 290 : 0) : 0;
+    let height = props.open ? colorButtonSize + 10 + (openMore ? 330 : 0) : 0;
 
     useEffect(() => {
         props.onHeightChanged(height);
@@ -126,7 +126,7 @@ export function MyColorPicker(props) {
             )
             }
         </View>
-        {openMore && <View style={{ flex: 1, top: 0, left: 0, height: 300, width: "90%", alignItems: "center" }}>
+        {openMore && <View style={{ flex: 1, top: 0, left: 0, height: 340, width: "90%", alignItems: "center" }}>
             <View style={{
                 position: "absolute",
                 top: 30, left: -12,
@@ -185,7 +185,7 @@ export function MyColorPicker(props) {
                         }
                     }}
 
-                    sliderSize={0}
+                    sliderSize={20}
                     noSnap={true}
                     row={false}
                     gapSize={10}
