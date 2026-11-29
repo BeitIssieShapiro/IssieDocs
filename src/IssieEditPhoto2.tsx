@@ -1197,7 +1197,10 @@ export function IssieEditPhoto2({ route, navigation }: EditPhotoScreenProps) {
             `strokes:${paths.filter(p => !isEraserPath(p)).length}`, `erasers:${paths.filter(isEraserPath).length}`, `texts:${texts.filter(t => t.text?.length).length}`,
             `styled:${texts.filter(t => t.spans?.length).length}`, `lines:${lines.length}`,
             `tables:${tables.length}`, `images:${images.length}`, `audio:${audios.filter(a => a.file).length}`,
-            `fills:${overlays.filter(o => o.kind === "fill").length}`,
+            `fills:${overlays.filter(o => o.kind === "fill").length}`, `fillcolor:${fillColorRef.current}`,
+            // each piece's size, in page units: a move must keep it
+            `sizes:${images.map(i => `${Math.round(i.width)}x${Math.round(i.height)}`).join(",")}`,
+            `at:${images.map(i => `${Math.round(i.x)}x${Math.round(i.y)}`).join(",")}`,
             `undo:${queue.current.canUndo() ? 1 : 0}`, `redo:${queue.current.canRedo() ? 1 : 0}`,
             `mode:${mode}`, `page:${currPageIndexRef.current + 1}/${pageRef.current?.count || 1}`, `canvas:${Math.round(canvasSize.width)}x${Math.round(canvasSize.height)}`,
             `pts:${paths.filter(p => !isEraserPath(p)).map(p => p.points.length).join(",")}`,

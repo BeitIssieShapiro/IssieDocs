@@ -1,4 +1,4 @@
-import { View, Image, TouchableOpacity } from 'react-native';
+import { View, Image, ScrollView, TouchableOpacity } from 'react-native';
 import { AppText, semanticColors, Spacer } from './elements';
 import FadeInView from './FadeInView';
 import { fTranslate, translate } from './lang';
@@ -186,14 +186,18 @@ export function FileContextMenu({
 
           <Seperator />
 
-          <View
-            style={{
+          {/** scrolls: on a phone the groups may not all fit in the menu's height */}
+          <ScrollView
+            style={{ flex: 1 }}
+            testID="file-context-menu-scroll"
+            contentContainerStyle={{
               flexDirection: actualIsLandscape ? 'row' : 'column',
               flexWrap: actualIsLandscape ? 'wrap' : 'nowrap',
               alignItems: actualIsLandscape ? 'flex-start' : 'center',
               justifyContent: 'center',
               width: "100%",
               paddingTop: 10,
+              paddingBottom: 20,
             }}
           >
             {/** Menu */}
@@ -459,7 +463,7 @@ export function FileContextMenu({
               </MenuGroup>
             )}
 
-          </View>
+          </ScrollView>
         </TouchableOpacity>
       </FadeInView>
     </TouchableOpacity>

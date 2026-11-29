@@ -1,10 +1,11 @@
 // The editor's tools end to end, on iPad, iPhone and Android (see .detoxrc.js for configurations).
 // Drawing happens on a Skia canvas the test cannot see, so each step checks the page's content
 // through the editor-state view (dev builds only): a label like "strokes:2 texts:1 fills:1 ...".
-import { by, device, element, expect, waitFor } from 'detox';
+import { by, device, element, waitFor } from 'detox';
 import { execSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
+import { addBlankPageFromEditor, exists, grantAndroidPermission, sleep } from './helpers';
 
 const SHEET = 'E2E Editor Features';
 const SCREENSHOT_DIR = process.env.E2E_SCREENSHOT_DIR;
@@ -23,6 +24,12 @@ async function readState(): Promise<EditorState> {
 }
 
 const count = (s: EditorState, key: string) => Number(s[key] ?? 0);
+
+// the first piece's area, from "sizes:WxH,..." (page units)
+const pieceArea = (s: EditorState) => {
+  const [w, h] = (s.sizes ?? '').split(',')[0].split('x').map(Number);
+  return w * h || 0;
+};
 
 // waits until the editor state passes the check (tools like fill and cut finish asynchronously)
 async function expectState(what: string, check: (s: EditorState) => boolean, timeout = 10000) {
@@ -60,7 +67,12 @@ async function dragOnCanvas(fx1: number, fy1: number, fx2: number, fy2: number) 
   await canvas.longPressAndDrag(300, fx1, fy1, canvas, fx2, fy2, 'slow', 300);
 }
 
-const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+// an element's center as fractions of the canvas (both frames are in the same screen units)
+async function centerOnCanvas(id: string): Promise<[number, number]> {
+  const { frame: e }: any = await element(by.id(id)).getAttributes();
+  const { frame: c }: any = await element(by.id('editor-canvas')).getAttributes();
+  return [(e.x + e.width / 2 - c.x) / c.width, (e.y + e.height / 2 - c.y) / c.height];
+}
 
 // Menus slide in, drawn outside their parent view: on Android Detox's visibility check fails for
 // them although they show (getGlobalVisibleRect is clipped by the parent). So wait for the element
@@ -68,15 +80,6 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 async function waitVisible(id: string, timeout = 3000) {
   await waitFor(element(by.id(id))).toExist().withTimeout(timeout);
   await sleep(700);
-}
-
-async function exists(id: string) {
-  try {
-    await expect(element(by.id(id))).toExist();
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 // a tool of the second toolbar row (opens the row when it is closed); `mode`: the edit mode it sets
@@ -98,17 +101,6 @@ async function textTool() {
 async function brushTool() {
   if ((await readState()).mode !== 'sketch') await element(by.id('toolbar-brush-btn')).tap();
   await expectState('brush mode', s => s.mode === 'sketch');
-}
-
-// A tap as a finger would do it (adb on Android): Detox's tap does not reach the editor's menu
-// (it opens over the page), though the element is found where it shows
-async function fingerTap(id: string) {
-  if (device.getPlatform() !== 'android') {
-    await element(by.id(id)).tap();
-    return;
-  }
-  const { frame }: any = await element(by.id(id)).getAttributes(); // screen pixels
-  execSync(`adb -s ${device.id} shell input tap ${Math.round(frame.x + frame.width / 2)} ${Math.round(frame.y + frame.height / 2)}`);
 }
 
 // selects the word in the text being edited: a double tap on iOS, a long press on Android.
@@ -279,7 +271,18 @@ describe('editor features', () => {
     await expectState('still one fill', s => count(s, 'fills') === 1 && count(s, 'strokes') === count(before, 'strokes'));
   });
 
-  it('cuts a piece out, copies and deletes it', async () => {
+  it('opens the fill colors with one tap on the fill tool, and fills with the color picked', async () => {
+    // still in fill mode from the last test: the tool's only menu is its colors
+    await expectState('fill mode', s => s.mode === 'fill');
+    await element(by.id('toolbar-fill-btn')).tap();
+    // one tap (it used to take a second tap)
+    await waitVisible('color-btn-#da3242', 3000);
+    await shot('fill-colors');
+    await element(by.id('color-btn-#da3242')).tap();
+    await expectState('the fill color picked, still filling', s => s.fillcolor === '#da3242' && s.mode === 'fill');
+  });
+
+  it('cuts a piece out, resizes and moves it, copies and deletes it', async () => {
     await extTool('toolbar-cut-btn', 'cut');
     await waitVisible('cut-shape-rect');
     await element(by.id('cut-shape-rect')).tap();
@@ -288,8 +291,28 @@ describe('editor features', () => {
     await shot('cut');
 
     // moving the selection makes it a piece of its own (a selection not acted on is not kept)
-    await dragOnCanvas(0.36, 0.48, 0.72, 0.25);
-    await expectState('the piece moved, in the history', s => count(s, 'images') === 1 && count(s, 'undo') === 1);
+    await dragOnCanvas(0.36, 0.48, 0.6, 0.25);
+    const moved = await expectState('the piece moved, in the history', s => count(s, 'images') === 1 && count(s, 'undo') === 1);
+
+    // smaller, with its corner handle (the piece now spans about 0.36-0.86 x 0.14-0.37 of the page:
+    // the handle must be fully on the page for Detox to drag it)
+    // (Detox won't drag the handle element itself: its hit test finds another view over it. The
+    // drag starts on the canvas at the handle's position, where a finger's touch reaches the handle)
+    await waitVisible('piece-resize');
+    const [hx, hy] = await centerOnCanvas('piece-resize');
+    await dragOnCanvas(hx, hy, 0.7, 0.3);
+    const resized = await expectState('a smaller piece', s => count(s, 'images') === 1 && s.sizes !== moved.sizes &&
+      pieceArea(s) < pieceArea(moved));
+    await shot('resized');
+
+    // then moved by its top-left part: it keeps its size (a move after a resize used to resize it
+    // again, and the piece shrank to a thumbnail)
+    // (a short move: the piece stays in the upper right, away from where the next tests tap)
+    await dragOnCanvas(0.41, 0.19, 0.5, 0.22);
+    await expectState('the piece moved', s => s.at !== resized.at);
+    await sleep(1000);
+    await expectState(`the same size after the move (${resized.sizes})`, s => s.sizes === resized.sizes);
+    await shot('moved-after-resize');
 
     await element(by.id('piece-copy')).tap();
     await expectState('a copy', s => count(s, 'images') === 2, 15000);
@@ -332,10 +355,7 @@ describe('editor features', () => {
   });
 
   it('records audio', async () => {
-    if (device.getPlatform() === 'android') {
-      // the system's permission dialog is not part of the app: grant it ahead
-      execSync(`adb -s ${device.id} shell pm grant org.issieshapiro.issiedocs android.permission.RECORD_AUDIO`);
-    }
+    grantAndroidPermission('RECORD_AUDIO');
     const before = await readState();
     await extTool('toolbar-audio-btn', 'audio');
     await tapCanvas(0.6, 0.12);
@@ -358,19 +378,43 @@ describe('editor features', () => {
   });
 
   it('adds a page', async () => {
-    await element(by.id('editor-more-btn')).tap();
-    await waitVisible('add-page-blank');
-    // on Android the menu (in a scroll view) may take a few taps right after it opened
-    for (let i = 0; i < 4 && !(await exists('save-photo-save-btn')); i++) {
-      if (await exists('add-page-blank')) await fingerTap('add-page-blank');
-      await sleep(1200);
-    }
-    await waitFor(element(by.id('save-photo-save-btn'))).toExist().withTimeout(5000);
-    await element(by.id('save-photo-save-btn')).tap();
+    await addBlankPageFromEditor();
     await waitFor(element(by.id('editor-state'))).toExist().withTimeout(10000);
     await expectState('page 2 of 2', s => s.page === '2/2');
     // a new page starts empty
     await expectState('an empty page', s => count(s, 'strokes') === 0 && count(s, 'texts') === 0);
+  });
+
+  it('fills across the edge of a cut piece, as one undo step', async () => {
+    // a rectangle on the empty page
+    await brushTool();
+    await strokeOnCanvas('right', 0.44, 0.14, 0.42);
+    await strokeOnCanvas('down', 0.22, 0.52, 0.37);
+    await strokeOnCanvas('left', 0.44, 0.56, 0.54);
+    await strokeOnCanvas('up', 0.22, 0.20, 0.59);
+    await expectState('the rectangle', s => count(s, 'strokes') === 4);
+
+    // a piece cut over its right side, moved a little to the left: the rectangle still looks closed
+    await extTool('toolbar-cut-btn', 'cut');
+    await waitVisible('cut-shape-rect');
+    await element(by.id('cut-shape-rect')).tap();
+    await dragOnCanvas(0.40, 0.30, 0.65, 0.66);
+    await expectState('a selected piece', s => count(s, 'images') === 1, 15000);
+    await dragOnCanvas(0.60, 0.36, 0.56, 0.36);
+    await expectState('the piece moved, in the history', s => count(s, 'images') === 1 && count(s, 'undo') >= 1);
+    await shot('fill-across-before');
+
+    // a tap on the page's part of the rectangle fills the piece's part too
+    await extTool('toolbar-fill-btn', 'fill');
+    const before = await readState();
+    await tapCanvas(0.28, 0.48);
+    await expectState('a fill on the page and one on the piece', s => count(s, 'fills') === 2, 20000);
+    await shot('fill-across');
+
+    await element(by.id('toolbar-undo-btn')).tap();
+    await expectState('both undone at once', s => count(s, 'fills') === 0 && s.undo === before.undo);
+    await element(by.id('toolbar-redo-btn')).tap();
+    await expectState('both redone', s => count(s, 'fills') === 2);
   });
 
   it('adds a table (on the new page: it covers most of it)', async () => {

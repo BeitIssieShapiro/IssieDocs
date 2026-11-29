@@ -1,12 +1,10 @@
 import { by, device, element, expect, waitFor } from 'detox';
+import { addBlankPageFromEditor, fingerTap, launchToHome, sleep } from './helpers';
 
 describe('add page to worksheet', () => {
-  beforeAll(async () => {
-    await device.launchApp({ newInstance: false });
-  });
-
-  afterAll(async () => {
-    // Cleanup: delete the worksheet if it exists (makes test re-runnable)
+  // deletes the worksheet if it exists (makes the test re-runnable, also after a failed run)
+  async function cleanup() {
+    try { await element(by.id('header-home-button')).tap(); } catch { } // (left in the editor)
     try {
       await waitFor(element(by.id('worksheet-more-btn-E2E Test Sheet')))
         .toBeVisible()
@@ -17,7 +15,14 @@ describe('add page to worksheet', () => {
     } catch {
       // worksheet already deleted by test — nothing to do
     }
+  }
+
+  beforeAll(async () => {
+    await launchToHome();
+    await cleanup();
   });
+
+  afterAll(cleanup);
 
   it('adds a blank page and shows 2/2 in nav title', async () => {
     // ── Create blank worksheet ─────────────────────────────────────────────
@@ -30,7 +35,7 @@ describe('add page to worksheet', () => {
     // Name it and save
     await element(by.id('worksheet-name-input')).clearText();
     await element(by.id('worksheet-name-input')).typeText('E2E Test Sheet');
-    await element(by.text('Save')).tap();
+    await element(by.id('save-photo-save-btn')).tap();
 
     // ── Tap worksheet tile to open editor ─────────────────────────────────
     await waitFor(element(by.id('worksheet-item-E2E Test Sheet')))
@@ -52,18 +57,8 @@ describe('add page to worksheet', () => {
       .withTimeout(5000);
 
     // ── Open context menu and add blank page ───────────────────────────────
-    await element(by.id('editor-more-btn')).tap();
-
-    await waitFor(element(by.text('Add Page:')))
-      .toBeVisible()
-      .withTimeout(3000);
-    await element(by.text('Blank')).tap();
-
-    // ── Orientation screen → tap Save (Portrait default is fine) ──────────
-    await waitFor(element(by.text('Save')))
-      .toBeVisible()
-      .withTimeout(5000);
-    await element(by.text('Save')).tap();
+    // (then the orientation screen: Save, Portrait default is fine)
+    await addBlankPageFromEditor();
 
     // ── Key assertion: page 2 of 2 in nav title ───────────────────────────
     await waitFor(element(by.text('E2E Test Sheet - 2/2')))
@@ -72,8 +67,9 @@ describe('add page to worksheet', () => {
 
     // ── Page 2: add text element ───────────────────────────────────────────
     await element(by.id('toolbar-text-btn')).tap();
-    // Tap canvas center to place a text box
-    await element(by.id('editor-canvas')).tapAtPoint({ x: 400, y: 400 });
+    // Tap canvas center to place a text box (the center: a fixed point falls under the text
+    // menu on a phone)
+    await element(by.id('editor-canvas')).tap();
 
     await waitFor(element(by.id('text-element-edit')))
       .toBeVisible()
@@ -92,17 +88,20 @@ describe('add page to worksheet', () => {
     await element(by.id('text-element-edit')).swipe('right', 'slow', 0.3);
 
     // ── Change text size ───────────────────────────────────────────────────
+    // (toExist + finger tap: on Android the bar sliding in fails Detox's visibility check)
     await waitFor(element(by.id('text-size-btn-40')))
-      .toBeVisible()
+      .toExist()
       .withTimeout(3000);
-    await element(by.id('text-size-btn-40')).tap();
+    await sleep(700);
+    await fingerTap('text-size-btn-40');
 
     // ── Change text color ──────────────────────────────────────────────────
     await element(by.id('toolbar-color-btn')).tap();
     await waitFor(element(by.id('color-btn-#da3242')))
-      .toBeVisible()
+      .toExist()
       .withTimeout(3000);
-    await element(by.id('color-btn-#da3242')).tap();
+    await sleep(700);
+    await fingerTap('color-btn-#da3242');
 
     // ── Go home ───────────────────────────────────────────────────────────
     await element(by.id('header-home-button')).tap();

@@ -1,4 +1,5 @@
 import { by, device, element, expect, waitFor } from 'detox';
+import { exists, grantAndroidPermission, sleep, tapUntil } from './helpers';
 
 const E2E_SHEET = 'E2E Home Sheet';
 const E2E_SHEET_RENAMED = 'E2E Home Sheet Renamed';
@@ -17,29 +18,31 @@ async function createBlankSheet(name: string) {
   await element(by.text('Blank')).tap();
   await element(by.id('worksheet-name-input')).clearText();
   await element(by.id('worksheet-name-input')).typeText(name);
-  await element(by.text('Save')).tap();
+  await element(by.id('save-photo-save-btn')).tap();
   await waitFor(element(by.id(`worksheet-item-${name}`))).toBeVisible().withTimeout(5000);
 }
 
-async function deleteSheet(name: string) {
+// menu > Delete > the confirmation's Delete. The confirmation is retried: tapped while the menu
+// is closing, "Delete" matches two views and the tap fails, leaving the confirmation open
+async function deleteVia(moreBtn: string, itemId: string) {
   try {
-    await waitFor(element(by.id(`worksheet-more-btn-${name}`))).toBeVisible().withTimeout(3000);
-    await element(by.id(`worksheet-more-btn-${name}`)).tap();
-    await waitFor(element(by.text('Delete'))).toBeVisible().withTimeout(3000);
-    await element(by.text('Delete')).tap();
-    await element(by.text('Delete')).tap();
-  } catch { /* already gone */ }
+    await waitFor(element(by.id(moreBtn))).toBeVisible().withTimeout(3000);
+  } catch { return; /* already gone */ }
+  await element(by.id(moreBtn)).tap();
+  await waitFor(element(by.text('Delete'))).toBeVisible().withTimeout(3000);
+  await element(by.text('Delete')).tap();
+  // (done when neither the confirmation nor the item shows. On Android the dialog hides the
+  // list from Detox, so the item alone can't tell)
+  const deleteShows = async () => { try { await expect(element(by.text('Delete'))).toExist(); return true; } catch { return false; } };
+  for (let i = 0; i < 5; i++) {
+    await sleep(600);
+    if (!(await deleteShows()) && !(await exists(itemId))) break;
+    try { await element(by.text('Delete')).tap(); } catch { /* not up yet, or two of them */ }
+  }
 }
 
-async function deleteFolder(name: string) {
-  try {
-    await waitFor(element(by.id(`folder-more-btn-${name}`))).toBeVisible().withTimeout(3000);
-    await element(by.id(`folder-more-btn-${name}`)).tap();
-    await waitFor(element(by.text('Delete'))).toBeVisible().withTimeout(3000);
-    await element(by.text('Delete')).tap();
-    await element(by.text('Delete')).tap();
-  } catch { /* already gone */ }
-}
+const deleteSheet = (name: string) => deleteVia(`worksheet-more-btn-${name}`, `worksheet-item-${name}`);
+const deleteFolder = (name: string) => deleteVia(`folder-more-btn-${name}`, `folder-item-${name}`);
 
 async function goHomeFromFolder() {
   await waitFor(element(by.id('folder-home-btn'))).toBeVisible().withTimeout(5000);
@@ -85,7 +88,7 @@ describe('home screen', () => {
     await waitFor(element(by.id('worksheet-name-input'))).toBeVisible().withTimeout(5000);
     await element(by.id('worksheet-name-input')).clearText();
     await element(by.id('worksheet-name-input')).typeText(E2E_SHEET_RENAMED);
-    await element(by.text('Save')).tap();
+    await element(by.id('save-photo-save-btn')).tap();
 
     await waitFor(element(by.id(`worksheet-item-${E2E_SHEET_RENAMED}`)))
       .toBeVisible().withTimeout(5000);
@@ -138,7 +141,7 @@ describe('home screen', () => {
     await waitFor(element(by.id(`move-target-${E2E_MOVE_FOLDER}`)))
       .toBeVisible().withTimeout(5000);
     await element(by.id(`move-target-${E2E_MOVE_FOLDER}`)).tap();
-    await element(by.text('Save')).tap();
+    await element(by.id('save-photo-save-btn')).tap();
 
     // After save, app navigates back — ensure we're at root
     await waitFor(element(by.id('new-page-btn'))).toBeVisible().withTimeout(5000);
@@ -209,17 +212,20 @@ describe('home screen', () => {
     await deleteSheet(E2E_CAMERA_SHEET);
 
     // Tap camera button → camera screen opens
+    grantAndroidPermission('CAMERA');
     await element(by.id('new-camera-btn')).tap();
     // Camera is a native layer — use waitFor + toExist, not toBeVisible
     await waitFor(element(by.id('camera-capture-btn')))
       .toExist().withTimeout(10000);
 
     // Capture (simulator returns mock image)
-    await element(by.id('camera-capture-btn')).tap();
-
+    // (on Android Detox's tap does not reach the button over the native camera view: a finger tap)
+    // (the emulator's camera opens ~6s after the screen: a tap before that starts a capture that
+    // never ends, and later taps are ignored. So wait for it, then retry)
+    await sleep(device.getPlatform() === 'android' ? 9000 : 1000);
     // "Save Worksheet" preview screen appears — tap Save to proceed to name dialog
-    await waitFor(element(by.id('save-photo-save-btn')))
-      .toBeVisible().withTimeout(15000);
+    // (toExist: on Android the visibility check fails for the screen sliding in)
+    await tapUntil('camera-capture-btn', 'save-photo-save-btn', 5, 3000);
     await element(by.id('save-photo-save-btn')).tap();
 
     // SavePhoto name dialog — name the worksheet and save
@@ -227,7 +233,7 @@ describe('home screen', () => {
       .toBeVisible().withTimeout(10000);
     await element(by.id('worksheet-name-input')).clearText();
     await element(by.id('worksheet-name-input')).typeText(E2E_CAMERA_SHEET);
-    await element(by.text('Save')).tap();
+    await element(by.id('save-photo-save-btn')).tap();
 
     // Assert worksheet tile appears on home screen
     await waitFor(element(by.id(`worksheet-item-${E2E_CAMERA_SHEET}`)))

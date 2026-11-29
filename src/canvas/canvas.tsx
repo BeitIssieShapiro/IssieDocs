@@ -1455,6 +1455,7 @@ function Canvas({
                                 }}
                                 icon="resize-bottom-right"
                                 color="black"
+                                testID="piece-resize"
                             />}
                     </React.Fragment>
                 }

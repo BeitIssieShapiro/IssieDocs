@@ -33,4 +33,8 @@ npx detox test -c ios.sim.debug
 
 - **On RN 0.88.1**, a `UIDimmingView` / `PopoverDismissRegion` popover may appear on first launch. If needed, dismiss by tapping `{ x: 825, y: 1185 }` on the element (top-left corner, away from the popover bubble).
 
-- **No Android Detox config:** Detox is iOS only (`ios.sim.debug`). Android is covered by the Maestro flows in `.maestro/` (see its README; run on the `IssieTablet` AVD, needs `JAVA_HOME=/opt/homebrew/opt/openjdk@21`).
+- **Metro port:** `.detoxrc.js` reads `METRO_PORT` (default 8084), e.g. `METRO_PORT=8081` to use a Metro on 8081.
+
+- **Android Detox:** `npx detox test -c android.emu.debug` (needs `JAVA_HOME=/opt/homebrew/opt/openjdk@21`, `ANDROID_HOME`). Default AVD is `IssieTest` (phone); `DETOX_AVD=IssieTablet` for the tablet. On the AVD, turn off stylus handwriting (`adb shell settings put secure stylus_handwriting_enabled 0`) — Gboard's stylus tutorial otherwise covers the screen. Android quirks are handled in `e2e/helpers.ts`: views that slide in fail Detox's visibility check (wait with `toExist`), and some taps don't reach (`fingerTap` = adb tap; `tapUntil` retries). Runtime permissions are granted with `grantAndroidPermission`. The emulator camera opens ~6s after its screen; a tap before that is lost. Maestro flows in `.maestro/` also cover Android.
+
+- **Launching:** suites start with `launchToHome()` (fresh app, sync off until the home screen shows) — `launchApp({ newInstance: false })` hangs when a suite runs first.

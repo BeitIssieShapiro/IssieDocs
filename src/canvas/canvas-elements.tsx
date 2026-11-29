@@ -15,11 +15,11 @@ interface MoveIconProps {
     onSetContext?: () => void;
     icon: string;
     color: string;
-
+    testID?: string;
 }
 
-export function MoveIcon({ style, position, size, panResponderHandlers, onSetContext, icon, color }: MoveIconProps) {
-    return <Animated.View style={[
+export function MoveIcon({ style, position, size, panResponderHandlers, onSetContext, icon, color, testID }: MoveIconProps) {
+    return <Animated.View testID={testID} style={[
         style,
         { position: "absolute", left: position[0], top: position[1], zIndex: 1000 }]}
         {...panResponderHandlers}

@@ -45,6 +45,7 @@ export function PageNavigator({ sheet, currentIndex, top, bottom, referenceWidth
     const [visible, setVisible] = useState<Set<number>>(new Set());
     const settleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const cache = useRef(new Map<string, Promise<LoadedPage | null>>());
+    const listRef = useRef<FlatList<number>>(null);
 
     const scheduleSettle = useCallback(() => {
         if (settleTimer.current) clearTimeout(settleTimer.current);
@@ -87,7 +88,13 @@ export function PageNavigator({ sheet, currentIndex, top, bottom, referenceWidth
                 data={pages}
                 keyExtractor={i => String(i)}
                 getItemLayout={(_, index) => ({ length: ITEM_HEIGHT, offset: ITEM_HEIGHT * index, index })}
-                initialScrollIndex={Math.max(0, currentIndex - 1)}
+                // (not initialScrollIndex: on Android, when all the pages fit, the list stays
+                // offset and the pages before that index are never drawn)
+                ref={listRef}
+                testID="page-navigator-list"
+                onLayout={() => listRef.current?.scrollToOffset({
+                    offset: ITEM_HEIGHT * Math.max(0, currentIndex - 1), animated: false,
+                })}
                 onScrollBeginDrag={onScrollStart}
                 onScrollEndDrag={scheduleSettle}
                 onMomentumScrollBegin={onScrollStart}
