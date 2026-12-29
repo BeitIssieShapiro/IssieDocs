@@ -188,6 +188,7 @@ describe('home screen', () => {
 
     // Clear search
     await element(by.id('search-input')).clearText();
+    await element(by.id('search-input')).tapReturnKey(); // close the keyboard: on a phone it covers the folder's menu
     await waitFor(element(by.id(`folder-item-${E2E_SEARCH_FOLDER}`)))
       .toExist().withTimeout(3000);
 
