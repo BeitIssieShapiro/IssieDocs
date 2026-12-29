@@ -137,6 +137,15 @@ function readRGBA(image: SkImage): Uint8Array | undefined {
     return pixels instanceof Uint8Array ? pixels : undefined;
 }
 
+// One byte per pixel: how much is drawn there (0 = nothing)
+function readAlpha(image: SkImage): Uint8Array | undefined {
+    const pixels = image.readPixels(0, 0, {
+        width: image.width(), height: image.height(),
+        colorType: ColorType.Alpha_8, alphaType: AlphaType.Premul,
+    });
+    return pixels instanceof Uint8Array ? pixels : undefined;
+}
+
 const differs = (px: Uint8Array, i: number, r: number, g: number, b: number) =>
     Math.abs(px[i] - r) > COLOR_DIFF || Math.abs(px[i + 1] - g) > COLOR_DIFF || Math.abs(px[i + 2] - b) > COLOR_DIFF;
 
@@ -282,7 +291,7 @@ async function renderPage(page: PageSnapshot, rect: SkRect, scale: number, opts:
 }
 
 /**
- * The walls a fill stops at, black on white: the pen strokes of the paper being filled
+ * The walls a fill stops at, drawn on a transparent image: the pen strokes of the paper being filled
  * (the base page, or one piece). Filling the base page, pieces are walls; filling a piece,
  * everything outside its outline is. `edges: false`: the ink alone.
  */
@@ -292,7 +301,6 @@ async function renderFillBoundary(page: PageSnapshot, pieceId: string | undefine
     const made = makeSurface(Skia.XYWHRect(0, 0, page.canvasWidth, page.canvasHeight), scale);
     if (!made) return undefined;
     const { surface, canvas } = made;
-    canvas.drawColor(Skia.Color("white"));
     const black = Skia.Paint();
     black.setColor(Skia.Color("black"));
     const target = pieceId ? page.images.find(p => p.id === pieceId) : undefined;
@@ -308,7 +316,7 @@ async function renderFillBoundary(page: PageSnapshot, pieceId: string | undefine
     canvas.saveLayer();
     for (const p of paths) {
         if (!isPenStroke(p) && !isEraserPath(p)) continue;
-        // walls are black whatever the ink's color (a wall is a dark pixel: red or yellow ink was not one)
+        // walls are opaque whatever the ink's color
         const paint = strokePaint(p);
         if (!isEraserPath(p)) paint.setColor(Skia.Color("black"));
         canvas.drawPath(strokePath(p, r), paint);
@@ -382,26 +390,16 @@ function renderSheetOwners(page: PageSnapshot, pieces: SketchImage[], scale: num
     const made = makeSurface(Skia.XYWHRect(0, 0, page.canvasWidth, page.canvasHeight), scale);
     if (!made) return undefined;
     const { surface, canvas } = made;
-    canvas.drawColor(Skia.Color("black"));
     const paint = Skia.Paint();
     paint.setAntiAlias(false); // exact indices, no blended edges
+    paint.setBlendMode(BlendMode.Src);
     pieces.forEach((piece, i) => {
-        paint.setColor(Skia.Color(`rgb(${i + 1}, 0, 0)`));
+        paint.setColor(Float32Array.of(0, 0, 0, (i + 1) / 255)); // the index is the alpha
         canvas.drawPath(pieceClipPath(piece, r), paint);
     });
     surface.flush();
-    const rgba = readRGBA(surface.makeImageSnapshot());
-    if (!rgba) return undefined;
-    const owner = new Uint8Array(rgba.length / 4);
-    for (let i = 0; i < owner.length; i++) owner[i] = rgba[i * 4];
-    return owner;
+    return readAlpha(surface.makeImageSnapshot());
 }
-
-const toWalls = (rgba: Uint8Array) => {
-    const walls = new Uint8Array(rgba.length / 4);
-    for (let i = 0; i < walls.length; i++) walls[i] = rgba[i * 4] < 255 - FILL_TOLERANCE ? 1 : 0;
-    return walls;
-};
 
 export type FillPart = Omit<SketchOverlay, "id" | "kind">;
 
@@ -417,24 +415,24 @@ export async function computeFill(page: PageSnapshot, point: [number, number], c
     const area = page.canvasWidth * page.canvasHeight;
     const scale = Math.min(pixelRatio, 2, Math.sqrt(FILL_MAX_PIXELS / area));
     const pieces = [...page.images].sort(byZ).slice(0, 254);
-    const owner = renderSheetOwners(page, pieces, scale);
-    if (!owner) return undefined;
     const w = Math.max(1, Math.round(page.canvasWidth * scale));
     const h = Math.max(1, Math.round(page.canvasHeight * scale));
-    if (owner.length !== w * h) return undefined;
+    const owner = pieces.length ? renderSheetOwners(page, pieces, scale) : new Uint8Array(w * h);
+    if (owner?.length !== w * h) return undefined;
 
     const sheetPieceId = (sheet: number) => sheet === 0 ? undefined : pieces[sheet - 1]?.id;
     const getSheet = async (sheet: number): Promise<FillSheet | undefined> => {
         const id = sheetPieceId(sheet);
         if (sheet > 0 && !id) return undefined;
         const wallsImage = await renderFillBoundary(page, id, scale);
-        const inkImage = await renderFillBoundary(page, id, scale, false);
+        // without pieces the walls are the ink
+        const inkImage = pieces.length ? await renderFillBoundary(page, id, scale, false) : wallsImage;
         const paperImage = await renderFillPaper(page, id, scale);
-        const wallPixels = wallsImage && readRGBA(wallsImage);
-        const inkPixels = inkImage && readRGBA(inkImage);
+        const walls = wallsImage && readAlpha(wallsImage);
+        const ink = inkImage === wallsImage ? walls : inkImage && readAlpha(inkImage);
         const pixels = paperImage && readRGBA(paperImage);
-        if (!wallPixels || !inkPixels || !pixels || pixels.length !== w * h * 4) return undefined;
-        return { pixels, walls: toWalls(wallPixels), ink: toWalls(inkPixels) };
+        if (!walls || !ink || !pixels || walls.length !== w * h || pixels.length !== w * h * 4) return undefined;
+        return { pixels, walls, ink, level: FILL_TOLERANCE };
     };
     const startIndex = pieceId ? pieces.findIndex(p => p.id === pieceId) + 1 : 0;
     if (pieceId && startIndex === 0) return undefined;
@@ -443,7 +441,7 @@ export async function computeFill(page: PageSnapshot, point: [number, number], c
         point[0] * page.ratio * scale, point[1] * page.ratio * scale, {
             gap: Math.max(1, Math.round(FILL_GAP_POINTS * scale)),
             tolerance: FILL_TOLERANCE,
-        });
+        }, pieces.length === 0);
     if (!regions) return undefined;
 
     const parts: FillPart[] = [];
@@ -470,20 +468,19 @@ async function fillPart(page: PageSnapshot, region: FillRegion, color: string, s
         scale, { includeBg: true, mode: "screen" });
     const currentPixels = current && readRGBA(current);
     if (currentPixels && current.width() === region.width && current.height() === region.height) {
+        const enough = MIN_VISIBLE_CHANGE_POINTS * scale * scale;
         let changed = 0;
-        for (let i = 0; i < region.mask.length; i++) {
+        for (let i = 0; i < region.mask.length && changed < enough; i++) {
             if (region.mask[i] && differs(currentPixels, i * 4, cr, cg, cb)) changed++;
         }
-        if (changed < MIN_VISIBLE_CHANGE_POINTS * scale * scale) return undefined;
+        if (changed < enough) return undefined;
     }
 
     const rgba = new Uint8Array(region.width * region.height * 4);
-    for (let i = 0; i < region.mask.length; i++) {
-        if (!region.mask[i]) continue;
-        rgba[i * 4] = cr;
-        rgba[i * 4 + 1] = cg;
-        rgba[i * 4 + 2] = cb;
-        rgba[i * 4 + 3] = 255;
+    const pixels = new Uint32Array(rgba.buffer); // a whole pixel per write
+    const pixel = new Uint32Array(Uint8Array.of(cr, cg, cb, 255).buffer)[0];
+    for (let i = 0; i < pixels.length; i++) {
+        if (region.mask[i]) pixels[i] = pixel;
     }
     const maskImage = Skia.Image.MakeImage(
         { width: region.width, height: region.height, colorType: ColorType.RGBA_8888, alphaType: AlphaType.Unpremul },

@@ -24,53 +24,73 @@ export function dilate(src: Uint8Array, w: number, h: number, r: number): Uint8A
     if (r <= 0) return src.slice();
     const tmp = new Uint8Array(w * h);
     const out = new Uint8Array(w * h);
-    const prefix = new Int32Array(Math.max(w, h) + 1);
 
+    // along the rows: every set pixel spreads r to each side
     for (let y = 0; y < h; y++) {
         const row = y * w;
-        for (let x = 0; x < w; x++) prefix[x + 1] = prefix[x] + src[row + x];
-        for (let x = 0; x < w; x++) {
-            const a = Math.max(0, x - r), b = Math.min(w, x + r + 1);
-            tmp[row + x] = prefix[b] - prefix[a] > 0 ? 1 : 0;
+        let done = row; // set up to here
+        for (let i = row; i < row + w; i++) {
+            if (!src[i]) continue;
+            const from = Math.max(done, i - r), to = Math.min(row + w, i + r + 1);
+            for (let k = from; k < to; k++) tmp[k] = 1;
+            done = to;
         }
     }
-    for (let x = 0; x < w; x++) {
-        for (let y = 0; y < h; y++) prefix[y + 1] = prefix[y] + tmp[y * w + x];
-        for (let y = 0; y < h; y++) {
-            const a = Math.max(0, y - r), b = Math.min(h, y + r + 1);
-            out[y * w + x] = prefix[b] - prefix[a] > 0 ? 1 : 0;
+    // along the columns, row by row: how many more rows each column stays set
+    const left = new Int32Array(w);
+    for (let y = 0; y < h + r; y++) {
+        const ahead = y * w, row = (y - r) * w;
+        for (let x = 0; x < w; x++) {
+            if (y < h && tmp[ahead + x]) left[x] = 2 * r + 1;
+            if (left[x] > 0) {
+                left[x]--;
+                if (y >= r) out[row + x] = 1;
+            }
         }
     }
     return out;
 }
 
-// 4-connected scanline flood over cells where blocked == 0.
-// Returns undefined if the region touches the raster border.
-function flood(blocked: Uint8Array, w: number, h: number, sx: number, sy: number): Uint8Array | undefined {
+// A full-raster mask and the box its set pixels are in (inclusive), so later steps visit only that box
+interface Region { mask: Uint8Array; x0: number; y0: number; x1: number; y1: number }
+
+// 4-connected scanline flood over open pixels. Returns undefined if the region touches the raster border.
+// `state`: 0 = not known yet (asks `isBarrier`, and keeps the answer), 1 = barrier, 2 = open
+function flood(state: Uint8Array, isBarrier: ((i: number) => boolean) | undefined, w: number, h: number, seedX: number, seedY: number)
+    : Region | undefined {
     const region = new Uint8Array(w * h);
-    const stack: number[] = [sx, sy];
+    const stack = [seedX, seedY];
+    let x0 = w, y0 = h, x1 = -1, y1 = -1;
+    const open = (i: number) => {
+        if (region[i]) return false;
+        if (!isBarrier) return !state[i];
+        return (state[i] || (state[i] = isBarrier(i) ? 1 : 2)) === 2;
+    };
     while (stack.length) {
         const y = stack.pop()!;
         let x = stack.pop()!;
         const row = y * w;
-        if (region[row + x] || blocked[row + x]) continue;
+        if (!open(row + x)) continue;
 
-        while (x > 0 && !blocked[row + x - 1] && !region[row + x - 1]) x--;
+        while (x > 0 && open(row + x - 1)) x--;
+        if (x < x0) x0 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
         let spanAbove = false, spanBelow = false;
-        for (; x < w && !blocked[row + x] && !region[row + x]; x++) {
+        for (; x < w && open(row + x); x++) {
             region[row + x] = 1;
             if (x === 0 || x === w - 1 || y === 0 || y === h - 1) return undefined;
 
-            const up = row - w + x, down = row + w + x;
-            const upOpen = !blocked[up] && !region[up];
+            const upOpen = open(row - w + x);
             if (upOpen && !spanAbove) stack.push(x, y - 1);
             spanAbove = upOpen;
-            const downOpen = !blocked[down] && !region[down];
+            const downOpen = open(row + w + x);
             if (downOpen && !spanBelow) stack.push(x, y + 1);
             spanBelow = downOpen;
         }
+        if (x - 1 > x1) x1 = x - 1;
     }
-    return region;
+    return { mask: region, x0, y0, x1, y1 };
 }
 
 // BFS from `start` over non-barrier pixels (within maxDist steps) to the closest pixel that is not blocked
@@ -101,49 +121,58 @@ export function computeFillRegion(
     walls?: Uint8Array, // w * h, 1 = always a barrier (e.g. ink), regardless of color
 ): FillRegion | undefined {
     const result = fillMask(pixels, w, h, seedX, seedY, options, walls);
-    return result.mask && crop(result.mask, w, h);
+    return result.region && crop(result.region, w);
 }
 
-// Where the fill stops: walls, and colors too far from `ref` (the color the fill spreads over)
-function makeBarrier(pixels: Uint8Array, w: number, h: number, [sr, sg, sb]: number[], tolerance: number, walls?: Uint8Array) {
-    const barrier = new Uint8Array(w * h);
-    for (let i = 0, p = 0; i < barrier.length; i++, p += 4) {
-        if ((walls && walls[i]) ||
-            Math.abs(pixels[p] - sr) > tolerance ||
-            Math.abs(pixels[p + 1] - sg) > tolerance ||
-            Math.abs(pixels[p + 2] - sb) > tolerance) {
-            barrier[i] = 1;
-        }
-    }
-    return barrier;
-}
-
+/** Where the fill stops: walls, and colors too far from `ref` (the color the fill spreads over) */
 interface Barriers {
-    barrier: Uint8Array;
+    isBarrier: (i: number) => boolean;
+    known: Uint8Array; // the answers so far (see flood): a closed area needs only its own pixels checked
+    barrier?: Uint8Array; // all pixels, made when first needed
     blocked?: Uint8Array; // barrier thickened by `gap`, made when first needed
 }
 
+function makeBarriers(pixels: Uint8Array, w: number, h: number, [sr, sg, sb]: number[], tolerance: number,
+    walls?: Uint8Array, wallLevel = 0): Barriers {
+    return {
+        known: new Uint8Array(w * h),
+        isBarrier: i => {
+            if (walls && walls[i] > wallLevel) return true;
+            const p = i * 4;
+            const r = pixels[p] - sr, g = pixels[p + 1] - sg, b = pixels[p + 2] - sb;
+            return r > tolerance || r < -tolerance || g > tolerance || g < -tolerance || b > tolerance || b < -tolerance;
+        },
+    };
+}
+
 /**
- * The fill area as a full-raster mask. `leak`: no area, because the shape is open (reaches the
- * raster edge); `thin`: no area, the seed is on a line - the line's pixels.
+ * The fill area. `leak`: no area, because the shape is open (reaches the raster edge);
+ * `thin`: no area, the seed is on a line - the line's pixels.
  */
 function fillMask(pixels: Uint8Array, w: number, h: number, seedX: number, seedY: number,
     { gap, tolerance }: FloodFillOptions, walls?: Uint8Array, prepared?: Barriers,
-): { mask?: Uint8Array, leak?: boolean, thin?: Uint8Array } {
+): { region?: Region, leak?: boolean, thin?: Region } {
     seedX = Math.round(seedX);
     seedY = Math.round(seedY);
     if (seedX <= 0 || seedY <= 0 || seedX >= w - 1 || seedY >= h - 1) return { leak: true };
 
     let seed = seedY * w + seedX;
-    const b = prepared ?? { barrier: makeBarrier(pixels, w, h, [...pixels.subarray(seed * 4, seed * 4 + 3)], tolerance, walls) };
-    const barrier = b.barrier;
-    if (barrier[seed]) return {};
+    const b = prepared ?? makeBarriers(pixels, w, h, [...pixels.subarray(seed * 4, seed * 4 + 3)], tolerance, walls);
+    if (b.isBarrier(seed)) return {};
 
     // A truly closed area is filled exactly, into every corner
-    const exact = flood(barrier, w, h, seedX, seedY);
-    if (exact) return isThin(exact, w, h) ? { thin: exact } : { mask: exact }; // thin: tapped on a line itself
+    const exact = flood(b.known, b.isBarrier, w, h, seedX, seedY);
+    if (exact) return isThin(exact, w) ? { thin: exact } : { region: exact }; // thin: tapped on a line itself
 
     // Almost closed: close openings by thickening the outlines, flood, then grow back to the outline
+    if (!b.barrier) {
+        const all = b.barrier = new Uint8Array(w * h);
+        for (let i = 0; i < all.length; i++) {
+            const known = b.known[i];
+            all[i] = known ? (known === 1 ? 1 : 0) : b.isBarrier(i) ? 1 : 0;
+        }
+    }
+    const barrier = b.barrier;
     const blocked = b.blocked ??= dilate(barrier, w, h, gap);
     if (blocked[seed]) {
         // Tapped close to an outline: start from the nearest point clear of the thickened outlines
@@ -152,9 +181,9 @@ function fillMask(pixels: Uint8Array, w: number, h: number, seedX: number, seedY
         seed = nearest;
     }
 
-    const core = flood(blocked, w, h, seed % w, Math.floor(seed / w));
+    const core = flood(blocked, undefined, w, h, seed % w, Math.floor(seed / w));
     if (!core) return { leak: true };
-    return { mask: growBack(barrier, blocked, core, w, h, 4 * gap + 2) };
+    return { region: growBack(barrier, blocked, core, w, h, 4 * gap + 2) };
 }
 
 /** One paper of the page (the base page, or a piece), rendered at the size of the whole page */
@@ -162,6 +191,7 @@ export interface FillSheet {
     pixels: Uint8Array; // rgba: the paper (photo or piece image), without ink
     walls: Uint8Array; // 1 = the fill stops: ink, or not this paper (outside the piece / under a piece)
     ink: Uint8Array; // 1 = ink of this paper
+    level?: number; // walls and ink are set where their value is above this (default 0)
 }
 
 const CROSS_STEPS = 3; // pixels walked across a paper's edge to find the paper on the other side
@@ -180,8 +210,9 @@ export async function computeFillAcrossSheets(
     owner: Uint8Array, w: number, h: number,
     start: number, seedX: number, seedY: number,
     options: FloodFillOptions,
+    singleSheet = false, // the page has no pieces: no edges to cross
 ): Promise<Map<number, FillRegion> | undefined> {
-    const perSheet = new Map<number, { sheet: FillSheet, barriers: Barriers, filled: Uint8Array, seen: Uint8Array }>();
+    const perSheet = new Map<number, { sheet: FillSheet, barriers: Barriers, filled: Region, seen: Uint8Array }>();
     const seeds: [sheet: number, pixel: number, step: number][] = [[start, Math.round(seedY) * w + Math.round(seedX), 0]];
     let refColor: number[] | undefined;
     let floods = 0;
@@ -194,8 +225,8 @@ export async function computeFillAcrossSheets(
         refColor ??= [...sheet.pixels.subarray(seed * 4, seed * 4 + 3)];
         st = {
             sheet,
-            barriers: { barrier: makeBarrier(sheet.pixels, w, h, refColor, options.tolerance, sheet.walls) },
-            filled: new Uint8Array(w * h),
+            barriers: makeBarriers(sheet.pixels, w, h, refColor, options.tolerance, sheet.walls, sheet.level),
+            filled: { mask: new Uint8Array(w * h), x0: w, y0: h, x1: -1, y1: -1 },
             seen: new Uint8Array(w * h), // filled, queued as a seed, or found to be no area
         };
         perSheet.set(s, st);
@@ -209,34 +240,42 @@ export async function computeFillAcrossSheets(
             if (floods === 0) return undefined;
             continue;
         }
+        const { walls, ink, level = 0 } = st.sheet;
+        const filled = st.filled;
         if (floods > 0) {
-            if (st.filled[seed]) continue; // already reached from an earlier seed
+            if (filled.mask[seed]) continue; // already reached from an earlier seed
             // just across the edge: step past the paper's own soft edge, but not across its ink
-            for (let k = 0; k < EDGE_STEPS && st.sheet.walls[seed] && !st.sheet.ink[seed]; k++) {
+            for (let k = 0; k < EDGE_STEPS && walls[seed] > level && !(ink[seed] > level); k++) {
                 const n = seed + step;
                 if (n < 0 || n >= owner.length || owner[n] !== s || Math.abs((n % w) - (seed % w)) > 1) break;
                 seed = n;
             }
-            if (st.sheet.walls[seed] || st.filled[seed]) continue;
+            if (walls[seed] > level || filled.mask[seed]) continue;
         }
         floods++;
-        const result = fillMask(st.sheet.pixels, w, h, seed % w, Math.floor(seed / w), options, st.sheet.walls, st.barriers);
+        const result = fillMask(st.sheet.pixels, w, h, seed % w, Math.floor(seed / w), options, walls, st.barriers);
         if (result.leak) return undefined;
-        const mask = result.mask;
-        if (!mask) {
+        const region = result.region;
+        if (!region) {
             if (floods === 1) return undefined; // the tapped point itself is not an area
-            if (result.thin) for (let i = 0; i < result.thin.length; i++) st.seen[i] |= result.thin[i];
+            if (result.thin) forEachPixel(result.thin, w, i => { st.seen[i] = 1; });
             continue;
         }
-        for (let i = 0; i < mask.length; i++) {
-            if (mask[i]) st.filled[i] = st.seen[i] = 1;
-        }
+        const mask = region.mask;
+        forEachPixel(region, w, i => { filled.mask[i] = st.seen[i] = 1; });
+        filled.x0 = Math.min(filled.x0, region.x0);
+        filled.y0 = Math.min(filled.y0, region.y0);
+        filled.x1 = Math.max(filled.x1, region.x1);
+        filled.y1 = Math.max(filled.y1, region.y1);
 
         // the area's edge where another paper lies: continue there, unless ink of this paper is in between
-        for (let i = 0; i < mask.length; i++) {
-            if (!mask[i]) continue;
+        if (singleSheet) continue;
+        const dirs = [-1, 1, -w, w];
+        forEachPixel(region, w, i => {
+            // inside the area: nothing to cross
+            if (mask[i - 1] && mask[i + 1] && mask[i - w] && mask[i + w]) return;
             const x = i % w;
-            for (const dir of [-1, 1, -w, w]) {
+            for (const dir of dirs) {
                 for (let d = 1; d <= CROSS_STEPS; d++) {
                     if (dir === -1 && x - d < 0 || dir === 1 && x + d >= w) break;
                     const n = i + d * dir;
@@ -244,7 +283,7 @@ export async function computeFillAcrossSheets(
                     const o = owner[n];
                     if (o === s) {
                         if (mask[n]) break; // still inside the area
-                        if (st.sheet.ink[n]) break; // the area ends at this paper's ink
+                        if (ink[n] > level) break; // the area ends at this paper's ink
                         continue; // the soft edge of the paper
                     }
                     const other = perSheet.get(o);
@@ -255,12 +294,12 @@ export async function computeFillAcrossSheets(
                     break;
                 }
             }
-        }
+        });
     }
 
     const regions = new Map<number, FillRegion>();
     for (const [s, st] of perSheet) {
-        const region = crop(st.filled, w, h);
+        const region = crop(st.filled, w);
         if (region) regions.set(s, region);
     }
     return regions.size ? regions : undefined;
@@ -272,70 +311,85 @@ export async function computeFillAcrossSheets(
  * outlines, never across them): the fill reaches deep into sharp corners, while at an opening it
  * meets the outside halfway instead of leaking out.
  */
-function growBack(barrier: Uint8Array, blocked: Uint8Array, core: Uint8Array, w: number, h: number, maxDist: number)
-    : Uint8Array {
+function growBack(barrier: Uint8Array, blocked: Uint8Array, core: Region, w: number, h: number, maxDist: number)
+    : Region {
     const OURS = 1, OTHER = 2;
     const label = new Uint8Array(w * h);
-    const dist = new Uint16Array(w * h);
-    const queue = new Int32Array(w * h);
+    // `core` grows at most maxDist, and only areas within maxDist of that can meet it: the rest is left out
+    const x0 = Math.max(0, core.x0 - 2 * maxDist), x1 = Math.min(w - 1, core.x1 + 2 * maxDist);
+    const y0 = Math.max(0, core.y0 - 2 * maxDist), y1 = Math.min(h - 1, core.y1 + 2 * maxDist);
+    const queue = new Int32Array((x1 - x0 + 1) * (y1 - y0 + 1));
     let head = 0, tail = 0;
-    for (let i = 0; i < label.length; i++) {
-        if (barrier[i]) continue;
-        if (core[i]) label[i] = OURS;
-        else if (!blocked[i]) label[i] = OTHER;
-        else continue;
-        queue[tail++] = i;
-    }
-    while (head < tail) {
-        const i = queue[head++];
-        const d = dist[i] + 1;
-        if (d > maxDist) continue;
-        const x = i % w;
-        for (const n of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) {
-            if (n < 0 || n >= label.length || label[n] || barrier[n]) continue;
-            label[n] = label[i];
-            dist[n] = d;
-            queue[tail++] = n;
+    for (let y = y0; y <= y1; y++) {
+        for (let i = y * w + x0; i <= y * w + x1; i++) {
+            if (barrier[i]) continue;
+            if (core.mask[i]) label[i] = OURS;
+            else if (!blocked[i]) label[i] = OTHER;
+            else continue;
+            // only pixels at the edge of their area can grow
+            if (blocked[i - 1] || blocked[i + 1] || blocked[i - w] || blocked[i + w]) queue[tail++] = i;
         }
     }
-    const region = new Uint8Array(w * h);
-    for (let i = 0; i < label.length; i++) region[i] = label[i] === OURS ? 1 : 0;
+    const grow = (n: number, l: number) => {
+        if (label[n] || barrier[n]) return;
+        label[n] = l;
+        queue[tail++] = n;
+    };
+    // one step of distance at a time
+    for (let d = 0; d < maxDist && head < tail; d++) {
+        for (const end = tail; head < end; head++) {
+            const i = queue[head], l = label[i];
+            const x = i % w, y = (i - x) / w;
+            if (x > x0) grow(i - 1, l);
+            if (x < x1) grow(i + 1, l);
+            if (y > y0) grow(i - w, l);
+            if (y < y1) grow(i + w, l);
+        }
+    }
+    const region = { mask: label, x0: w, y0: h, x1: -1, y1: -1 };
+    for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
+            const i = y * w + x;
+            if (label[i] !== OURS) {
+                label[i] = 0;
+                continue;
+            }
+            if (x < region.x0) region.x0 = x;
+            if (x > region.x1) region.x1 = x;
+            if (y < region.y0) region.y0 = y;
+            region.y1 = y;
+        }
+    }
     return region;
 }
 
+function forEachPixel({ mask, x0, y0, x1, y1 }: Region, w: number, visit: (i: number) => void) {
+    for (let y = y0; y <= y1; y++) {
+        for (let i = y * w + x0; i <= y * w + x1; i++) if (mask[i]) visit(i);
+    }
+}
+
 // Whether no pixel of the region has its whole 3x3 neighbourhood in it (a line, not an area)
-function isThin(region: Uint8Array, w: number, h: number): boolean {
-    for (let y = 1; y < h - 1; y++) {
-        for (let x = 1; x < w - 1; x++) {
-            const i = y * w + x;
-            if (region[i - w - 1] && region[i - w] && region[i - w + 1] && region[i - 1] && region[i] &&
-                region[i + 1] && region[i + w - 1] && region[i + w] && region[i + w + 1]) return false;
+function isThin({ mask, x0, y0, x1, y1 }: Region, w: number): boolean {
+    for (let y = y0 + 1; y < y1; y++) {
+        for (let i = y * w + x0 + 1; i < y * w + x1; i++) {
+            if (mask[i] && mask[i - w - 1] && mask[i - w] && mask[i - w + 1] && mask[i - 1] &&
+                mask[i + 1] && mask[i + w - 1] && mask[i + w] && mask[i + w + 1]) return false;
         }
     }
     return true;
 }
 
-// Crops a full-raster mask to its bounding box
-function crop(full: Uint8Array, w: number, h: number): FillRegion | undefined {
-    let minX = w, minY = h, maxX = -1, maxY = -1;
-    for (let y = 0; y < h; y++) {
-        for (let x = 0; x < w; x++) {
-            if (!full[y * w + x]) continue;
-            if (x < minX) minX = x;
-            if (x > maxX) maxX = x;
-            if (y < minY) minY = y;
-            if (y > maxY) maxY = y;
-        }
-    }
-    if (maxX < 0) return undefined;
-
-    const width = maxX - minX + 1, height = maxY - minY + 1;
+// Crops a full-raster mask to its box
+function crop({ mask: full, x0, y0, x1, y1 }: Region, w: number): FillRegion | undefined {
+    if (x1 < 0) return undefined;
+    const width = x1 - x0 + 1, height = y1 - y0 + 1;
     const mask = new Uint8Array(width * height);
     for (let y = 0; y < height; y++) {
-        const srcRow = (y + minY) * w + minX;
+        const srcRow = (y + y0) * w + x0;
         mask.set(full.subarray(srcRow, srcRow + width), y * width);
     }
-    return { mask, x: minX, y: minY, width, height };
+    return { mask, x: x0, y: y0, width, height };
 }
 
 type Pt = [number, number];
