@@ -450,6 +450,12 @@ export default function SettingsMenu(props) {
                             selected: features?.includes(FEATURES.cut)
                         }] : []),
                         {
+                            icon: <AppText style={{ fontSize: 25 }}>{translate("BtnPrint")}</AppText>,
+                            testID: "setting-print",
+                            callback: () => { flipFeatureTougle(FEATURES.print) },
+                            selected: features?.includes(FEATURES.print)
+                        },
+                        {
                             icon: <AppText style={{ fontSize: 25 }}>{translate("TextFormatTool")}</AppText>,
                             testID: "setting-text-styling",
                             callback: () => {

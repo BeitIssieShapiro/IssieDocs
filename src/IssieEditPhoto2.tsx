@@ -4,6 +4,7 @@ import {
     Alert,
     ImageSize,
     Keyboard,
+    NativeModules,
     PermissionsAndroid,
     PixelRatio,
     Platform,
@@ -151,10 +152,11 @@ export function IssieEditPhoto2({ route, navigation }: EditPhotoScreenProps) {
 
     // Share orchestration state
     const [sharingPageIndex, setSharingPageIndex] = useState<number>(-1)
-    const [sharingMode, setSharingMode] = useState<'pdf' | 'images'>('pdf')
+    const [sharingMode, setSharingMode] = useState<'pdf' | 'images' | 'print'>('pdf')
     const [readyToCapture, setReadyToCapture] = useState<boolean>(false)
     const sharingDataUrlsRef = useRef<any[]>([])
     const sharingNameRef = useRef<string>('')
+    const printFromRef = useRef({ page: 0, mode: EditModes.Text }) // printing returns to the page and tool it was started from
 
 
     // Corresponding Refs
@@ -327,6 +329,8 @@ export function IssieEditPhoto2({ route, navigation }: EditPhotoScreenProps) {
                     //trace("All pages captured, finalizing share");
                     if (sharingMode === 'pdf') {
                         await finalizePDFShare(sharingNameRef.current, sharingDataUrlsRef.current);
+                    } else if (sharingMode === 'print') {
+                        await finalizePrint(sharingNameRef.current, sharingDataUrlsRef.current);
                     } else {
                         await finalizeImagesShare(sharingNameRef.current, sharingDataUrlsRef.current);
                     }
@@ -655,6 +659,22 @@ export function IssieEditPhoto2({ route, navigation }: EditPhotoScreenProps) {
         setSharingPageIndex(0);
     }
 
+    // Opens the system print dialog for the whole worksheet (the pages to print are chosen there)
+    const doPrint = async () => {
+        if (shareProgress >= 0) return; // already exporting
+        setShareProgress(0);
+        setShareProgressPage(1);
+        await saveText(); // (see doShareAsPDF)
+
+        analyticEvent(LocalAnalyticEvent.worksheet_printed);
+
+        printFromRef.current = { page: currPageIndexRef.current, mode: modeRef.current };
+        sharingNameRef.current = pageRef.current.name;
+        sharingDataUrlsRef.current = [];
+        setSharingMode('print');
+        setSharingPageIndex(0);
+    }
+
     const doShareAsImages = async (name: string) => {
         await saveText(); // (see doShareAsPDF)
         setShareProgress(0);
@@ -761,6 +781,19 @@ export function IssieEditPhoto2({ route, navigation }: EditPhotoScreenProps) {
             Alert.alert("Failed to generate images for sharing.");
         } finally {
             navigation.goBack();
+        }
+    }
+
+    const finalizePrint = async (name: string, dataUrls: any[]) => {
+        try {
+            const pdfPath = await generatePDF(toShareFileName(name), dataUrls) as string;
+            await loadPage(pageRef.current, printFromRef.current.page);
+            setMode(printFromRef.current.mode);
+            // not awaited: the dialog stays open as long as the user likes
+            NativeModules.Printing.printPDF(pdfPath, name)
+                .catch((e: any) => Alert.alert(translate("BtnPrint"), e.message));
+        } catch (e: any) {
+            Alert.alert(translate("BtnPrint"), e.message);
         }
     }
 
@@ -2794,6 +2827,7 @@ export function IssieEditPhoto2({ route, navigation }: EditPhotoScreenProps) {
                 ref={toolbarRef}
                 windowSize={windowSize}
                 onGoBack={() => navigation.goBack()}
+                onPrint={doPrint}
                 onUndo={() => {
                     // undo drops a selection not acted on (it is not in the history)
                     if (pendingCutRef.current) {

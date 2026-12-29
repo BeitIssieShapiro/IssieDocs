@@ -10,7 +10,8 @@ class CustomReactPackage : ReactPackage {
         return listOf(
             FileProviderModule(reactContext),
             KeyboardLanguageModule(reactContext),
-            SpeechTranscriptionModule(reactContext)
+            SpeechTranscriptionModule(reactContext),
+            PrintingModule(reactContext)
         )
     }
 

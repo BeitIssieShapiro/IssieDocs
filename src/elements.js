@@ -259,6 +259,7 @@ export function IconButton({
     ensureContrast,
     rotateDeg,
     testID,
+    accessibilityLabel,
 }) {
     iconType = iconType || "MI";
     let isSvg = iconType === "svg";
@@ -303,6 +304,7 @@ export function IconButton({
             :
             <TouchableOpacity
                 testID={testID}
+                accessibilityLabel={accessibilityLabel}
                 activeOpacity={0.7}
                 onPress={onPress}
                 style={viewStyle}

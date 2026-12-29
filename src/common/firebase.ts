@@ -163,6 +163,7 @@ export enum LocalAnalyticEvent {
 
   // Import/Export
   worksheet_exported_pdf = 'worksheet_exported_pdf',
+  worksheet_printed = 'worksheet_printed',
   worksheet_exported_jpg = 'worksheet_exported_jpg',
   worksheet_exported = 'worksheet_exported',
   folder_exported = 'folder_exported',

@@ -67,6 +67,7 @@ function EditorToolbar({
     windowSize,
     fontSize4Toolbar,
     onGoBack,
+    onPrint,
     onUndo,
     onRedo,
     canUndo,
@@ -446,6 +447,11 @@ function EditorToolbar({
             iconType="Ionicons" icon="chatbubble-ellipses" size={47} iconSize={40}
             color={isRecording || isSpeaking ? '#FF3B30' : semanticColors.editPhotoButton}
             selected={showPickerType === Pickers.SPEAK_DICTATE && showPicker} />);
+    }
+
+    if (featuresRef.current.includes(FEATURES.print)) {
+        extMenu.push(<IconButton testID="toolbar-print-btn" accessibilityLabel={translate("BtnPrint")} onPress={onPrint}
+            color={semanticColors.editPhotoButton} iconType="MDI" icon="printer" size={49} iconSize={45} />);
     }
 
     const zoomBtn = <IconButton testID="toolbar-zoom-btn" onPress={() => onSelectButtonClick(Pickers.ZOOM, false, 55, isScreenNarrow())} color={semanticColors.editPhotoButton}

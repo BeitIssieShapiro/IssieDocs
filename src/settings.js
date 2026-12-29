@@ -31,6 +31,7 @@ export const FEATURES = {
     voice: 5,
     cut: 6,
     fill: 7,
+    print: 8, // off by default (see getFeaturesSetting)
 }
 
 // Features built but not yet released. Remove an entry to ship that feature.

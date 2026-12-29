@@ -182,6 +182,7 @@ export const languageMap = {
     ShareMenuTitle: "שיתוף",
     BtnShareAsPDF: 'שיתוף כקובץ PDF',
     BtnShareIssieDocs: 'שיתוף כדף עבודה',
+    BtnPrint: 'הדפסה',
     BtnShareAsImages: 'שיתוף כתמונה',
     BtnChangeName: 'שינוי שם',
     BtnDelete: 'מחיקה',
@@ -397,6 +398,7 @@ export const languageMap = {
     BtnUnlockChanges: 'إلغاء إعادة التعيين',
     ShareMenuTitle: "قائمة المشاركة",
     BtnShareAsPDF: 'مشاركة كملف PDF',
+    BtnPrint: 'طباعة',
     BtnShareAsImages: 'مشاركة كصورة',
     BtnShareIssieDocs: 'مشاركة كورقة عمل',
 
@@ -593,6 +595,7 @@ export const languageMap = {
     BtnSave: 'Save',
     ShareMenuTitle: "Share",
     BtnShareAsPDF: 'Share as PDF',
+    BtnPrint: 'Print',
     BtnShareAsImages: 'Share as Image',
     BtnShareIssieDocs: 'Share as Worksheet',
     BtnChangeName: 'Rename',
