@@ -18,7 +18,7 @@
     "test:e2e:android:build": "detox build --configuration android.emu.debug",
     "test:e2e:android": "detox test --configuration android.emu.debug",
     "test:e2e:android:device": "detox test --configuration android.att.debug",
-    "postinstall": "patch-package"
+    "postinstall": "patch-package --error-on-fail"
   },
   "dependencies": {
     "@bam.tech/react-native-image-resizer": "^3.0.11",

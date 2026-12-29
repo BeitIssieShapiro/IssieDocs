@@ -1,5 +1,5 @@
 diff --git a/node_modules/react-native/ReactCommon/react/renderer/textlayoutmanager/platform/ios/react/renderer/textlayoutmanager/RCTAttributedTextUtils.mm b/node_modules/react-native/ReactCommon/react/renderer/textlayoutmanager/platform/ios/react/renderer/textlayoutmanager/RCTAttributedTextUtils.mm
-index f96a049..e009afb 100644
+index 927c3c2..f48be76 100644
 --- a/node_modules/react-native/ReactCommon/react/renderer/textlayoutmanager/platform/ios/react/renderer/textlayoutmanager/RCTAttributedTextUtils.mm
 +++ b/node_modules/react-native/ReactCommon/react/renderer/textlayoutmanager/platform/ios/react/renderer/textlayoutmanager/RCTAttributedTextUtils.mm
 @@ -7,6 +7,8 @@
@@ -11,7 +11,7 @@ index f96a049..e009afb 100644
  #include <react/featureflags/ReactNativeFeatureFlags.h>
  #include <react/renderer/components/view/accessibilityPropsConversions.h>
  #include <react/renderer/core/LayoutableShadowNode.h>
-@@ -357,6 +359,57 @@ void RCTApplyBaselineOffset(NSMutableAttributedString *attributedText)
+@@ -402,6 +404,57 @@ void RCTApplyBaselineOffset(NSMutableAttributedString *attributedText)
    }
  }
  
@@ -69,7 +69,7 @@ index f96a049..e009afb 100644
  static NSMutableAttributedString *RCTNSAttributedStringFragmentFromFragment(
      const AttributedString::Fragment &fragment,
      UIImage *placeholderImage)
-@@ -380,9 +433,14 @@ void RCTApplyBaselineOffset(NSMutableAttributedString *attributedText)
+@@ -428,9 +481,14 @@ void RCTApplyBaselineOffset(NSMutableAttributedString *attributedText)
        string = RCTNSStringFromStringApplyingTextTransform(string, textTransform);
      }
  
