@@ -14,6 +14,7 @@ import {
     useWindowDimensions,
 } from 'react-native';
 import * as RNFS from 'react-native-fs';
+import Animated, { FadeIn, ReduceMotion } from 'react-native-reanimated';
 
 import { Settings } from "./new-settings"
 import * as Progress from 'react-native-progress';
@@ -54,6 +55,11 @@ import { CanvasScroll } from './canvas/canvas-elements';
 import { categorizeCount } from '@beitissieshapiro/issie-shared';
 import FloatingSpeechButtons from './FloatingSpeechButtons';
 import { PageNavigator } from './page-navigator';
+
+// Fill and cut are usually done sooner than this: the busy sign shows only when they are not.
+// The delay runs on the UI thread, since a JS timer can't fire while they block the JS thread.
+const RASTER_BUSY_DELAY_MS = 500;
+const rasterBusyEntering = FadeIn.delay(RASTER_BUSY_DELAY_MS).duration(150).reduceMotion(ReduceMotion.Never);
 
 type EditPhotoScreenProps = StackScreenProps<RootStackParamList, 'EditPhoto'>;
 
@@ -102,6 +108,7 @@ export function IssieEditPhoto2({ route, navigation }: EditPhotoScreenProps) {
     const [currentFile, setCurrentFile] = useState<string>(page.defaultSrc);
     const [currPageIndex, setCurrPageIndex] = useState<number>(pageIndex ?? 0);
     const [busy, setBusy] = useState<boolean>(false);
+    const [rasterBusy, setRasterBusy] = useState<boolean>(false);
     const [toast, setToast] = useState<string | undefined>(undefined);
     const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const [canvasTop, setCanvasTop] = useState<number>(headerHeight + insets.top + toolbarHeight + dimensions.toolbarMargin);
@@ -1162,8 +1169,8 @@ export function IssieEditPhoto2({ route, navigation }: EditPhotoScreenProps) {
     async function withRasterBusy(action: () => Promise<void>) {
         if (rasterBusyRef.current) return;
         rasterBusyRef.current = true;
-        setBusy(true);
-        // let the busy indicator render before the (synchronous) raster work
+        setRasterBusy(true);
+        // let the busy indicator (still hidden) render before the (synchronous) raster work
         await wait(10);
         try {
             await action();
@@ -1171,7 +1178,7 @@ export function IssieEditPhoto2({ route, navigation }: EditPhotoScreenProps) {
             //trace("raster operation failed", e)
         } finally {
             rasterBusyRef.current = false;
-            setBusy(false);
+            setRasterBusy(false);
         }
     }
 
@@ -2762,6 +2769,10 @@ export function IssieEditPhoto2({ route, navigation }: EditPhotoScreenProps) {
             {busy &&
                 <View style={styles.busy}>
                     <ActivityIndicator size="large" /></View>
+            }
+            {rasterBusy && !busy &&
+                <Animated.View style={styles.busy} entering={rasterBusyEntering} pointerEvents="none">
+                    <ActivityIndicator size="large" /></Animated.View>
             }
 
             {__DEV__ &&
