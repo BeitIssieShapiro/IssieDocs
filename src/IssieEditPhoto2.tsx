@@ -640,7 +640,7 @@ export function IssieEditPhoto2({ route, navigation }: EditPhotoScreenProps) {
     }
 
     const doShareAsPDF = async (name: string) => {
-        //trace("Starting share as PDF process");
+        await saveText(); // exporting reloads each page from its file: a text still being edited must be in it
         setShareProgress(0);
         setShareProgressPage(1);
 
@@ -656,7 +656,7 @@ export function IssieEditPhoto2({ route, navigation }: EditPhotoScreenProps) {
     }
 
     const doShareAsImages = async (name: string) => {
-        //trace("Starting share as images process");
+        await saveText(); // (see doShareAsPDF)
         setShareProgress(0);
         setShareProgressPage(1);
 
@@ -672,6 +672,7 @@ export function IssieEditPhoto2({ route, navigation }: EditPhotoScreenProps) {
     }
 
     const doShareAsWorksheet = async () => {
+        await saveText();
         if (!pageRef.current) return;
 
         setBusy(true);
