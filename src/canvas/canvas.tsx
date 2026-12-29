@@ -273,6 +273,7 @@ function Canvas({
         initialPosition?: SketchPoint;
         initialOffset?: Offset;
         pinch?: PinchSession;
+        moved?: boolean; // the element or the page was dragged: no longer a tap, even if back where it started
     } | null>(null);
 
     const currentElementTypeRef = useRef<ElementTypes>(ElementTypes.Sketch);
@@ -444,10 +445,71 @@ function Canvas({
         return Math.abs(gState.dx) < slop && Math.abs(gState.dy) < slop;
     };
 
+    // Ends the canvas gesture. A drag is always finished - also when it ended where it started, turned
+    // into a pinch, or was taken away by the system: a drag left open blocks every later touch
+    const endGesture = (gState: { dx: number, dy: number, moveX: number, moveY: number }, cancelled: boolean) => {
+        const started = startSketchRef.current;
+        startSketchRef.current = null;
+        if (started && !started.moved) {
+            if (!started.pinch && !cancelled && isTapMovement(gState)) {
+                onCanvasClick(started.position, started.clickElem ?? started.elem);
+            }
+            return;
+        }
+        const elem = started?.elem;
+
+        if (!elem && currentElementTypeRef.current === ElementTypes.Sketch) {
+            const finalPoint = screen2Canvas(gState.moveX, gState.moveY);
+            const finalX = parseFloat((finalPoint[0] * ratioRef.current).toFixed(1));
+            const finalY = parseFloat((finalPoint[1] * ratioRef.current).toFixed(1));
+            sketchInProgressRef.current = false;
+
+            // The path is built on the UI thread; the JS thread's copy of it may lag behind (it was
+            // empty or partial when the UI thread was busy, e.g. under Detox on iOS). So the final
+            // point is added, and the commands read, in one worklet, which hands them back to JS.
+            const finish = (cmds: PathCommand[]) => {
+                const commands = cmds.map(c => [c[0], c[1] / ratioRef.current, c[2] / ratioRef.current] as PathCommand);
+                sketchTimerRef.current = setTimeout(() => {
+                    sketchTimerRef.current = undefined;
+                    if (!sketchInProgressRef.current) {
+                        sketchPathInSaveProgressRef.current = true;
+                        onSketchEnd(commands);
+                    }
+                }, 300);
+            };
+            lastPathSV.modify(p => {
+                "worklet";
+                p.lineTo(finalX, finalY);
+                scheduleOnRN(finish, p.toCmds() as PathCommand[]);
+                return p;
+            });
+        } else if (!elem && (currentElementTypeRef.current === ElementTypes.Line ||
+            currentElementTypeRef.current === ElementTypes.Cut)) {
+            onSketchEnd();
+        } else if (elem) {
+            if ("id" in elem) {
+                onMoveEnd(
+                    currentElementTypeRef.current == ElementTypes.Line ? MoveTypes.LineMove : MoveTypes.ImageMove,
+                    (elem as ElementBase).id);
+                isMoving.current = false;
+                moveContext.current = null;
+
+            } else {
+                onMoveTablePartEnd?.(elem);
+            }
+        } else if (currentElementTypeRef.current === ElementTypes.Text) {
+            isDragMoving.current = false;
+            onSketchEnd();
+        }
+        isDragMoving.current = false;
+    };
+
     // PanResponder for sketching
     const sketchResponder = useRef(
         PanResponder.create({
             onStartShouldSetPanResponder: (e) => {
+                // with one finger down no other drag is going on (a drag handle takes its touch before this)
+                if (e.nativeEvent.touches.length <= 1) isMoving.current = false;
                 if (isMoving.current) return false;
                 return !isTouchOnInteractive(e.nativeEvent.pageX, e.nativeEvent.pageY);
             },
@@ -562,6 +624,7 @@ function Canvas({
                         const dx = gState.dx / (zoomRef.current * ratioRef.current);
                         const dy = gState.dy / (zoomRef.current * ratioRef.current);
 
+                        startSketchRef.current.moved = true;
                         const { initialPosition, elem, initialOffset } = startSketchRef.current;
                         if (initialPosition && elem && currentElementTypeRef.current != ElementTypes.Text) {
                             const pt: SketchPoint = [initialPosition[0] + dx, initialPosition[1] + dy];
@@ -602,68 +665,8 @@ function Canvas({
                     }
                 }
             },
-            onPanResponderRelease: (_, gState) => {
-                if (startSketchRef.current?.pinch) {
-                    startSketchRef.current = null;
-                    return;
-                }
-                //console.log("x1", gState, Math.abs(gState.dx) < 2 && Math.abs(gState.dy) < 2)
-                if (isTapMovement(gState)) {
-                    // Possibly a tap/click
-                    if (startSketchRef.current) {
-                        onCanvasClick(startSketchRef.current.position, startSketchRef.current.clickElem ?? startSketchRef.current.elem);
-                    }
-                    startSketchRef.current = null;
-                    return;
-                }
-                const elem = startSketchRef.current?.elem;
-
-                if (!elem && currentElementTypeRef.current === ElementTypes.Sketch) {
-                    const finalPoint = screen2Canvas(gState.moveX, gState.moveY);
-                    const finalX = parseFloat((finalPoint[0] * ratioRef.current).toFixed(1));
-                    const finalY = parseFloat((finalPoint[1] * ratioRef.current).toFixed(1));
-                    sketchInProgressRef.current = false;
-
-                    // The path is built on the UI thread; the JS thread's copy of it may lag behind (it was
-                    // empty or partial when the UI thread was busy, e.g. under Detox on iOS). So the final
-                    // point is added, and the commands read, in one worklet, which hands them back to JS.
-                    const finish = (cmds: PathCommand[]) => {
-                        const commands = cmds.map(c => [c[0], c[1] / ratioRef.current, c[2] / ratioRef.current] as PathCommand);
-                        sketchTimerRef.current = setTimeout(() => {
-                            sketchTimerRef.current = undefined;
-                            if (!sketchInProgressRef.current) {
-                                sketchPathInSaveProgressRef.current = true;
-                                onSketchEnd(commands);
-                            }
-                        }, 300);
-                    };
-                    lastPathSV.modify(p => {
-                        "worklet";
-                        p.lineTo(finalX, finalY);
-                        scheduleOnRN(finish, p.toCmds() as PathCommand[]);
-                        return p;
-                    });
-                } else if (!elem && (currentElementTypeRef.current === ElementTypes.Line ||
-                    currentElementTypeRef.current === ElementTypes.Cut)) {
-                    onSketchEnd();
-                } else if (elem) {
-                    if ("id" in elem) {
-                        onMoveEnd(
-                            currentElementTypeRef.current == ElementTypes.Line ? MoveTypes.LineMove : MoveTypes.ImageMove,
-                            (elem as ElementBase).id);
-                        isMoving.current = false;
-                        moveContext.current = null;
-
-                    } else {
-                        onMoveTablePartEnd?.(elem);
-                    }
-                } else if (currentElementTypeRef.current === ElementTypes.Text) {
-                    isDragMoving.current = false;
-                    onSketchEnd();
-                }
-                startSketchRef.current = null;
-                isDragMoving.current = false;
-            },
+            onPanResponderRelease: (_, gState) => endGesture(gState, false),
+            onPanResponderTerminate: (_, gState) => endGesture(gState, true),
         })
     ).current;
 
@@ -671,6 +674,18 @@ function Canvas({
     // a text being dragged by its handle (text mode): the piece under it is highlighted
     const [movingTextId, setMovingTextId] = useState<string | undefined>();
     const movingTextIdRef = useRef<string | undefined>(undefined);
+
+    const endMove = () => {
+        isMoving.current = false;
+        if (movingTextIdRef.current) {
+            movingTextIdRef.current = undefined;
+            setMovingTextId(undefined);
+        }
+        if (moveContext.current) {
+            onMoveEnd?.(moveContext.current.type, moveContext.current.id);
+        }
+        moveContext.current = null;
+    };
 
     const moveResponder = useRef(
         PanResponder.create({
@@ -690,17 +705,8 @@ function Canvas({
                     onMoveElement?.(moveContext.current.type, moveContext.current.id, canvasPos0);
                 }
             },
-            onPanResponderRelease: () => {
-                isMoving.current = false;
-                if (movingTextIdRef.current) {
-                    movingTextIdRef.current = undefined;
-                    setMovingTextId(undefined);
-                }
-                if (moveContext.current) {
-                    onMoveEnd?.(moveContext.current.type, moveContext.current.id);
-                }
-                moveContext.current = null;
-            },
+            onPanResponderRelease: endMove,
+            onPanResponderTerminate: endMove,
         })
     ).current;
 
